@@ -1,0 +1,742 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import { useBarcodeScanner } from '$lib/scanner.svelte';
+	import { ok, buzz, error } from '$lib/feedback.svelte';
+	import { posKeybinds, matchPosAction } from '$lib/keybinds.svelte';
+	import LearnModal from '$lib/components/LearnModal.svelte';
+
+	type TierKey = 'moc' | 'silver' | 'gold' | 'plat';
+	type TierPrice = { with_vat: number; without_vat: number; label: string };
+	type CartItem = {
+		code: string;
+		barcode: string;
+		full_name: string;
+		thumbnail: string | null;
+		vat_rate: number;
+		package_qty: number;
+		stock_qty: number | null;
+		qty: number;
+		customPriceWithVat: number | null;
+		tiers: Record<TierKey, TierPrice>;
+	};
+	type SearchProduct = { id: number; code: string; name: string; stockQuantity: number };
+
+	const TIER_CODE: Record<TierKey, string> = { moc: '', silver: 'S', gold: 'G', plat: 'P' };
+
+	let tier = $state<TierKey>('moc');
+	let cart = $state<CartItem[]>([]);
+	let selectedCode = $state<string>('');
+	let loading = $state(false);
+
+	// Search / manual input
+	let searchInputEl = $state<HTMLInputElement | null>(null);
+	let query = $state('');
+	let suggestions = $state<SearchProduct[]>([]);
+	let searchTimer: ReturnType<typeof setTimeout>;
+
+	// Modals
+	let menuItemCode = $state<string | null>(null);
+	let showManualPriceInput = $state(false);
+	let manualPriceDraft = $state<string>('');
+	let qtyModalCode = $state<string | null>(null);
+	let qtyDraft = $state<number>(1);
+	let learningBarcode = $state('');
+	let payModal = $state<'' | 'cash' | 'qr'>('');
+	let cashGiven = $state<number | null>(null);
+	let submittingOrder = $state(false);
+	let lastOrderInfo = $state('');
+
+	// Parked carts + persistence: the cart survives navigation, app restarts and screen-off
+	type ParkedCart = { id: number; items: CartItem[]; tier: TierKey; savedAt: number };
+	const STORE_KEY = 'wms_pos_carts_v1';
+	let parked = $state<ParkedCart[]>([]);
+	let restored = false;
+
+	onMount(() => {
+		try {
+			const d = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+			if (d) {
+				cart = Array.isArray(d.cart) ? d.cart : [];
+				tier = d.tier ?? 'moc';
+				parked = Array.isArray(d.parked) ? d.parked : [];
+				selectedCode = cart[0]?.code ?? '';
+			}
+		} catch {}
+		restored = true;
+	});
+
+	$effect(() => {
+		const snap = JSON.stringify({ cart, tier, parked });
+		if (!restored) return;
+		try {
+			localStorage.setItem(STORE_KEY, snap);
+		} catch {}
+	});
+
+	const cartTotal = (items: CartItem[], t: TierKey) => items.reduce((s, i) => s + unitPrice(i, t) * i.qty, 0);
+	const cartPcs = (items: CartItem[]) => items.reduce((s, i) => s + i.qty, 0);
+
+	/** Puts the current cart aside (e.g. a customer walks in while I'm on another one) */
+	function parkCart() {
+		if (!cart.length) return;
+		parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now() });
+		cart = [];
+		selectedCode = '';
+		tier = 'moc';
+		ok();
+	}
+
+	/** Opens a parked cart; the current one (if any) gets parked automatically */
+	function openParked(id: number) {
+		const idx = parked.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const p = parked[idx];
+		parked.splice(idx, 1);
+		if (cart.length) parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now() });
+		cart = p.items;
+		tier = p.tier;
+		selectedCode = cart[0]?.code ?? '';
+	}
+
+	const menuItem = $derived(cart.find((i) => i.code === menuItemCode) ?? null);
+	const activeItemCode = $derived(selectedCode || cart[0]?.code || '');
+
+	function unitPrice(item: CartItem, t: TierKey = tier): number {
+		if (item.customPriceWithVat !== null) return item.customPriceWithVat;
+		return item.tiers[t]?.with_vat || item.tiers.moc.with_vat;
+	}
+
+	function unitPriceWithoutVat(item: CartItem, t: TierKey = tier): number {
+		if (item.customPriceWithVat !== null) {
+			return item.customPriceWithVat / (1 + item.vat_rate / 100);
+		}
+		return item.tiers[t]?.without_vat || item.tiers.moc.without_vat;
+	}
+
+	const totalMoc = $derived(cart.reduce((sum, i) => sum + i.tiers.moc.with_vat * i.qty, 0));
+	const totalActive = $derived(cart.reduce((sum, i) => sum + unitPrice(i, tier) * i.qty, 0));
+	const totalWithoutVat = $derived(cart.reduce((sum, i) => sum + unitPriceWithoutVat(i, tier) * i.qty, 0));
+	const totalSaved = $derived(Math.max(0, totalMoc - totalActive));
+	const savedPercent = $derived(totalMoc > 0 ? Math.round((totalSaved / totalMoc) * 100) : 0);
+	const totalPcs = $derived(cart.reduce((sum, i) => sum + i.qty, 0));
+
+	const fmt = (n: number) =>
+		n.toLocaleString('cs-CZ', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
+	const fmtRound = (n: number) => Math.round(n).toLocaleString('cs-CZ');
+
+	$effect(() => {
+		const s = query.trim();
+		clearTimeout(searchTimer);
+		if (s.length < 2) {
+			suggestions = [];
+			return;
+		}
+		searchTimer = setTimeout(async () => {
+			try {
+				suggestions = await (await fetch(`/api/products/search?q=${encodeURIComponent(s)}`)).json();
+			} catch {
+				suggestions = [];
+			}
+		}, 200);
+	});
+
+	async function scanOrAdd(rawCode: string, forceAddQty?: number) {
+		const code = rawCode.trim();
+		if (!code) return;
+		loading = true;
+		suggestions = [];
+		query = '';
+		searchInputEl?.blur();
+		try {
+			const res = await fetch(`/api/pos/price?code=${encodeURIComponent(code)}`);
+			const data = await res.json();
+			if (!data.ok) {
+				buzz();
+				if (data.unknownInMedusa && !data.knownInWms) {
+					learningBarcode = code;
+				} else {
+					error(data.error || `Produkt nenalezen: ${code}`);
+				}
+				return;
+			}
+
+			const addQty = forceAddQty ?? data.scan_multiplier ?? 1;
+			const existing = cart.find((i) => i.code === data.code);
+			if (existing) {
+				existing.qty += addQty;
+			} else {
+				cart.unshift({
+					code: data.code,
+					barcode: data.barcode,
+					full_name: data.full_name,
+					thumbnail: data.thumbnail,
+					vat_rate: data.vat_rate,
+					package_qty: data.package_qty,
+					stock_qty: data.stock_qty,
+					qty: addQty,
+					customPriceWithVat: null,
+					tiers: data.tiers
+				});
+			}
+			selectedCode = data.code;
+			ok();
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			loading = false;
+		}
+	}
+
+	function changeQty(code: string, delta: number) {
+		const idx = cart.findIndex((i) => i.code === code);
+		if (idx === -1) return;
+		const next = cart[idx].qty + delta;
+		if (next <= 0) {
+			cart.splice(idx, 1);
+			if (selectedCode === code) selectedCode = cart[0]?.code ?? '';
+		} else {
+			cart[idx].qty = next;
+		}
+	}
+
+	function removeItem(code: string) {
+		cart = cart.filter((i) => i.code !== code);
+		if (menuItemCode === code) menuItemCode = null;
+		if (selectedCode === code) selectedCode = cart[0]?.code ?? '';
+	}
+
+	function openItemMenu(item: CartItem) {
+		selectedCode = item.code;
+		menuItemCode = item.code;
+		showManualPriceInput = item.customPriceWithVat !== null;
+		manualPriceDraft = String(item.customPriceWithVat ?? unitPrice(item, tier));
+	}
+
+	function applyManualPrice(e: Event) {
+		e.preventDefault();
+		if (!menuItem) return;
+		const val = parseFloat(String(manualPriceDraft).replace(',', '.'));
+		if (Number.isFinite(val) && val >= 0) {
+			menuItem.customPriceWithVat = Math.round(val * 100) / 100;
+			menuItemCode = null;
+			ok();
+		}
+	}
+
+	function resetManualPrice() {
+		if (!menuItem) return;
+		menuItem.customPriceWithVat = null;
+		showManualPriceInput = false;
+		menuItemCode = null;
+	}
+
+	function openQtyModal(code: string) {
+		const it = cart.find((i) => i.code === code);
+		if (!it) return;
+		selectedCode = code;
+		qtyModalCode = code;
+		qtyDraft = it.qty;
+	}
+
+	function saveQtyModal(e: Event) {
+		e.preventDefault();
+		const it = cart.find((i) => i.code === qtyModalCode);
+		const n = Math.trunc(Number(qtyDraft));
+		if (it) {
+			if (n <= 0) removeItem(it.code);
+			else it.qty = n;
+		}
+		qtyModalCode = null;
+	}
+
+	async function finishSale() {
+		if (submittingOrder || cart.length === 0) return;
+		submittingOrder = true;
+		try {
+			const res = await fetch('/api/pos/checkout', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					paymentMethod: payModal === 'qr' ? 'qr' : 'cash',
+					tier,
+					items: cart.map((i) => ({
+						code: i.code,
+						name: i.full_name,
+						qty: i.qty,
+						unitPriceWithVat: unitPrice(i, tier),
+						vatRate: i.vat_rate
+					}))
+				})
+			});
+			const r = await res.json();
+			if (!r.ok) {
+				error('Chyba zápisu: ' + r.error);
+				return;
+			}
+			lastOrderInfo = r.queued
+				? `⏳ Pohoda nepřipojena – prodej uložen do fronty (#${r.queueId})`
+				: `✔ Objednávka ${r.producedNumber || r.producedId || 'OK'} zapsána do Pohody`;
+			cart = [];
+			selectedCode = '';
+			tier = 'moc';
+			payModal = '';
+			cashGiven = null;
+			ok();
+		} catch (e) {
+			error('Chyba spojení s Pohodou: ' + (e as Error).message);
+		} finally {
+			submittingOrder = false;
+		}
+	}
+
+	function handlePosKey(k: string) {
+		if (k === '0' && cart.length === 0) {
+			goto('/');
+			return;
+		}
+		const action = matchPosAction(k);
+		if (!action) return;
+
+		switch (action) {
+			case 'tier_moc':
+				tier = 'moc';
+				break;
+			case 'tier_silver':
+				tier = 'silver';
+				break;
+			case 'tier_gold':
+				tier = 'gold';
+				break;
+			case 'tier_plat':
+				tier = 'plat';
+				break;
+			case 'qty_edit':
+				if (activeItemCode) openQtyModal(activeItemCode);
+				break;
+			case 'qty_inc':
+				if (activeItemCode) changeQty(activeItemCode, 1);
+				break;
+			case 'qty_dec':
+				if (activeItemCode) changeQty(activeItemCode, -1);
+				break;
+			case 'item_menu': {
+				const it = cart.find((i) => i.code === activeItemCode);
+				if (it) openItemMenu(it);
+				break;
+			}
+			case 'pay_cash':
+				if (cart.length > 0) {
+					cashGiven = null;
+					payModal = 'cash';
+				}
+				break;
+			case 'pay_qr':
+				if (cart.length > 0) payModal = 'qr';
+				break;
+			case 'search_focus':
+				searchInputEl?.focus();
+				break;
+		}
+	}
+
+	useBarcodeScanner({
+		onScan: (c) => scanOrAdd(c),
+		enabled: () => !menuItemCode && !qtyModalCode && !learningBarcode && !payModal,
+		onKey: handlePosKey
+	});
+</script>
+
+<div class="flex h-dvh flex-col bg-black">
+	<!-- Parked carts -->
+	{#if parked.length > 0 || cart.length > 0}
+		<div class="flex items-center gap-1 overflow-x-auto border-b border-gray-800 bg-gray-950 px-2 py-1">
+			{#if cart.length > 0}
+				<button
+					type="button"
+					class="shrink-0 rounded-lg bg-amber-600 px-2 py-0.5 text-[11px] font-black text-black"
+					title="Odložit košík a začít nový"
+					onclick={parkCart}
+				>
+					⏸ Odložit
+				</button>
+			{/if}
+			{#each parked as p, i (p.id)}
+				<button
+					type="button"
+					class="shrink-0 rounded-lg bg-gray-800 px-2 py-0.5 text-[11px] font-bold text-gray-200"
+					title="Otevřít odložený košík"
+					onclick={() => openParked(p.id)}
+				>
+					🛒 {i + 1}: {cartPcs(p.items)} ks · {fmtRound(cartTotal(p.items, p.tier))} Kč
+				</button>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- Clean single-row top bar -->
+	<div class="relative z-20 flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 px-2 py-1.5">
+		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+
+		<form
+			class="flex flex-1 gap-1"
+			onsubmit={(e) => {
+				e.preventDefault();
+				if (query.trim()) scanOrAdd(query);
+			}}
+		>
+			<input
+				bind:this={searchInputEl}
+				class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-sm text-white placeholder-gray-500"
+				placeholder="Pípni EAN / hledej…"
+				bind:value={query}
+			/>
+			{#if query.trim()}
+				<button type="submit" class="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-bold" disabled={loading}>
+					{loading ? '…' : 'OK'}
+				</button>
+			{/if}
+		</form>
+
+		{#if cart.length > 0}
+			<button
+				type="button"
+				class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300"
+				title="Vyčistit košík"
+				onclick={() => confirm('Vyčistit košík?') && ((cart = []), (selectedCode = ''), (tier = 'moc'))}
+			>
+				✕
+			</button>
+		{/if}
+
+		{#if suggestions.length > 0}
+			<div class="absolute top-full right-2 left-2 z-30 mt-1 max-h-56 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
+				{#each suggestions as s}
+					<button
+						type="button"
+						class="flex w-full items-center justify-between border-b border-gray-800 px-2.5 py-2 text-left hover:bg-gray-800"
+						onclick={() => scanOrAdd(s.code)}
+					>
+						<div class="min-w-0 flex-1 pr-2">
+							<div class="truncate text-xs font-bold text-white">{s.name}</div>
+							<div class="text-[10px] text-gray-400">{s.code}</div>
+						</div>
+						<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">{s.stockQuantity} ks</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+	</div>
+
+	<!-- Compact Cart List -->
+	<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
+		{#each cart as item (item.code)}
+			{@const uPrice = unitPrice(item, tier)}
+			{@const mocPrice = item.tiers.moc.with_vat}
+			{@const lineTotal = uPrice * item.qty}
+			{@const lineMoc = mocPrice * item.qty}
+			{@const lineSaved = Math.max(0, lineMoc - lineTotal)}
+			{@const isSelected = activeItemCode === item.code}
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div
+				class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {isSelected
+					? 'border-blue-500/60 bg-gray-900'
+					: 'border-gray-800/80 bg-gray-900/60'}"
+				onclick={() => (selectedCode = item.code)}
+			>
+				<div class="min-w-0 flex-1">
+					<div class="truncate text-xs font-bold text-white">{item.full_name}</div>
+					<div class="flex items-center gap-1.5 text-[10px] text-gray-400">
+						<span class="font-mono">{item.code}</span>
+						<span>· {fmt(uPrice)}/ks</span>
+						{#if item.package_qty > 1}
+							<button
+								type="button"
+								class="rounded bg-amber-600/30 px-1 text-[10px] font-bold text-amber-300"
+								onclick={(e) => (e.stopPropagation(), changeQty(item.code, item.package_qty))}
+							>
+								+{item.package_qty}
+							</button>
+						{/if}
+					</div>
+				</div>
+
+				<!-- Compact qty controls -->
+				<div class="flex items-center gap-0.5">
+					<button
+						type="button"
+						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black active:bg-gray-700"
+						onclick={(e) => (e.stopPropagation(), changeQty(item.code, -1))}
+					>
+						−
+					</button>
+					<button
+						type="button"
+						class="min-w-7 rounded bg-black/50 px-1 py-1 text-center text-xs font-black text-white"
+						onclick={(e) => (e.stopPropagation(), openQtyModal(item.code))}
+					>
+						{item.qty}
+					</button>
+					<button
+						type="button"
+						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black active:bg-gray-700"
+						onclick={(e) => (e.stopPropagation(), changeQty(item.code, 1))}
+					>
+						+
+					</button>
+				</div>
+
+				<!-- Line total + savings -->
+				<div class="min-w-14 text-right">
+					<div class="text-sm font-black leading-tight text-white">{fmtRound(lineTotal)} Kč</div>
+					{#if lineSaved > 0.5}
+						<div class="text-[10px] font-bold leading-none text-emerald-400">−{fmtRound(lineSaved)}</div>
+					{/if}
+				</div>
+
+				<!-- Discreet 3-dots button -->
+				<button
+					type="button"
+					class="rounded px-1.5 py-1 text-base leading-none text-gray-500 hover:bg-gray-800 hover:text-white"
+					onclick={(e) => (e.stopPropagation(), openItemMenu(item))}
+				>
+					⋯
+				</button>
+			</div>
+		{:else}
+			<div class="flex flex-1 flex-col items-center justify-center gap-2 text-center text-gray-500">
+				{#if lastOrderInfo}
+					<div class="rounded-lg bg-emerald-950/90 px-3 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-500/40">
+						{lastOrderInfo}
+					</div>
+				{/if}
+				<div class="text-sm font-bold text-gray-400">Pípni produkt do pokladny</div>
+			</div>
+		{/each}
+	</div>
+
+	<!-- Ultra-slim Bottom Bar (no visible tier buttons!) -->
+	<div class="border-t border-gray-800 bg-gray-950 px-2 py-1.5">
+		{#if cart.length > 0 && totalSaved > 0.5}
+			<div class="mb-1 flex items-center justify-between rounded bg-emerald-950/90 px-2 py-0.5 text-xs ring-1 ring-emerald-500/40">
+				<span class="text-emerald-300">Běžně <span class="line-through">{fmtRound(totalMoc)} Kč</span> · Ušetříte:</span>
+				<span class="font-black text-emerald-400">−{fmtRound(totalSaved)} Kč ({savedPercent} %)</span>
+			</div>
+		{/if}
+
+		<div class="flex items-center gap-1.5">
+			<div class="min-w-0 flex-1">
+				<div class="text-[10px] leading-none text-gray-400">
+					{totalPcs} ks · bez DPH {fmtRound(totalWithoutVat)} Kč{TIER_CODE[tier] ? ` · ${TIER_CODE[tier]}` : ''}
+				</div>
+				<div class="text-2xl font-black leading-tight text-white">{fmtRound(totalActive)} Kč</div>
+			</div>
+			<button
+				type="button"
+				class="rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-black text-white disabled:opacity-40"
+				disabled={cart.length === 0}
+				onclick={() => {
+					cashGiven = null;
+					payModal = 'cash';
+				}}
+			>
+				Hotově
+			</button>
+			<button
+				type="button"
+				class="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-black text-white disabled:opacity-40"
+				disabled={cart.length === 0}
+				onclick={() => (payModal = 'qr')}
+			>
+				QR
+			</button>
+		</div>
+	</div>
+</div>
+
+<!-- 3-Dots Item Options Modal (discreet manual price override) -->
+{#if menuItem}
+	<div class="fixed inset-0 z-40 flex flex-col justify-end bg-black/80 p-2">
+		<div class="flex max-h-[92dvh] flex-col gap-2 overflow-auto rounded-xl border border-gray-700 bg-gray-900 p-2.5">
+			<div class="flex items-start justify-between gap-2">
+				<div class="min-w-0">
+					<div class="truncate text-sm font-black text-white">{menuItem.full_name}</div>
+					<div class="text-[11px] text-gray-400">
+						{menuItem.code} · EAN {menuItem.barcode} · DPH {menuItem.vat_rate} %
+						{#if menuItem.stock_qty !== null}· sklad {menuItem.stock_qty} ks{/if}
+					</div>
+				</div>
+				<button class="rounded bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (menuItemCode = null)}>✕</button>
+			</div>
+
+			{#if !showManualPriceInput}
+				<button
+					type="button"
+					class="rounded-lg border border-gray-700 bg-gray-800/60 py-2 text-xs font-semibold text-gray-300"
+					onclick={() => (showManualPriceInput = true)}
+				>
+					⚙ Systémová výjimka / Individuální cena…
+				</button>
+			{:else}
+				<form class="flex flex-col gap-1.5 rounded-lg border border-amber-500/40 bg-gray-950 p-2" onsubmit={applyManualPrice}>
+					<div class="text-[11px] font-bold text-amber-300">
+						Individuální cena za 1 ks s DPH (pouze tento doklad)
+					</div>
+					<div class="flex gap-1.5">
+						<!-- svelte-ignore a11y_autofocus -->
+						<input
+							class="inp py-1.5 text-base"
+							type="number"
+							step="0.01"
+							min="0"
+							inputmode="decimal"
+							bind:value={manualPriceDraft}
+							autofocus
+						/>
+						<button type="submit" class="rounded-lg bg-amber-500 px-3 text-xs font-black text-black">Uložit</button>
+					</div>
+					<div class="grid grid-cols-4 gap-1">
+						{#each [5, 10, 15, 20] as pct}
+							<button
+								type="button"
+								class="rounded bg-gray-800 py-1 text-[11px] font-bold text-gray-300"
+								onclick={() => (manualPriceDraft = String(Math.round(menuItem.tiers.moc.with_vat * (1 - pct / 100))))}
+							>
+								−{pct} %
+							</button>
+						{/each}
+					</div>
+					{#if menuItem.customPriceWithVat !== null}
+						<button type="button" class="rounded bg-gray-800 py-1.5 text-xs text-gray-300" onclick={resetManualPrice}>
+							Vrátit na výchozí cenu
+						</button>
+					{/if}
+				</form>
+			{/if}
+
+			<button
+				type="button"
+				class="rounded-lg bg-red-800 py-2 text-xs font-bold text-white"
+				onclick={() => removeItem(menuItem.code)}
+			>
+				Odstranit položku z košíku
+			</button>
+		</div>
+	</div>
+{/if}
+
+<!-- Quantity Modal -->
+{#if qtyModalCode}
+	<form class="fixed inset-0 z-40 flex flex-col justify-center gap-2.5 bg-black/95 p-3" onsubmit={saveQtyModal}>
+		<div class="text-sm font-bold">Zadej počet kusů:</div>
+		<!-- svelte-ignore a11y_autofocus -->
+		<input
+			class="inp text-center text-3xl font-black"
+			type="number"
+			min="0"
+			inputmode="numeric"
+			bind:value={qtyDraft}
+			autofocus
+			onkeydown={(e) => e.key === 'Escape' && (qtyModalCode = null)}
+		/>
+		<button type="submit" class="btn bg-green-600">Potvrdit</button>
+		<button type="button" class="btn bg-gray-800" onclick={() => (qtyModalCode = null)}>Zrušit</button>
+	</form>
+{/if}
+
+<!-- Cash Payment Modal -->
+{#if payModal === 'cash'}
+	{@const toPay = Math.round(totalActive)}
+	{@const change = (cashGiven ?? toPay) - toPay}
+	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
+		<div class="flex items-center justify-between">
+			<h2 class="text-base font-black">💵 Platba hotově</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
+		</div>
+
+		<div class="flex flex-col gap-2">
+			<div class="rounded-xl bg-gray-900 p-2.5 text-center">
+				<div class="text-xs text-gray-400">K úhradě</div>
+				<div class="text-3xl font-black text-white">{fmtRound(toPay)} Kč</div>
+				{#if totalSaved > 0.5}
+					<div class="text-xs font-bold text-emerald-400">
+						Ušetřeno oproti běžné ceně: {fmtRound(totalSaved)} Kč ({savedPercent} %)
+					</div>
+				{/if}
+			</div>
+
+			<div class="grid grid-cols-3 gap-1">
+				<button class="rounded-lg bg-gray-800 py-2 text-sm font-bold" onclick={() => (cashGiven = toPay)}>Přesně</button>
+				{#each [200, 500, 1000, 2000, 5000] as note}
+					<button class="rounded-lg bg-gray-800 py-2 text-sm font-bold" onclick={() => (cashGiven = note)}>{note}</button>
+				{/each}
+			</div>
+			<input
+				class="inp py-1.5 text-center text-xl font-black"
+				type="number"
+				placeholder="Přijato Kč…"
+				inputmode="numeric"
+				bind:value={cashGiven}
+			/>
+
+			<div class="rounded-xl p-2 text-center {change >= 0 ? 'bg-emerald-900/60' : 'bg-red-900/60'}">
+				<div class="text-xs text-gray-300">{change >= 0 ? 'Vrátit zákazníkovi:' : 'Chybí:'}</div>
+				<div class="text-2xl font-black">{fmtRound(Math.abs(change))} Kč</div>
+			</div>
+		</div>
+
+		<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={finishSale}>
+			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Zaplaceno (Zapsat do Pohody)'}
+		</button>
+	</div>
+{/if}
+
+<!-- QR / Card Payment Modal -->
+{#if payModal === 'qr'}
+	{@const toPay = Math.round(totalActive)}
+	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
+		<div class="flex items-center justify-between">
+			<h2 class="text-base font-black">📱 Platba QR / Kartou</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
+		</div>
+
+		<div class="flex flex-col gap-2 text-center">
+			<div class="rounded-xl bg-gray-900 p-3">
+				<div class="text-xs text-gray-400">K úhradě</div>
+				<div class="text-3xl font-black text-white">{fmtRound(toPay)} Kč</div>
+				<div class="text-[11px] text-gray-400">{fmt(totalWithoutVat)} Kč bez DPH</div>
+				{#if totalSaved > 0.5}
+					<div class="mt-2 rounded bg-emerald-950 p-1.5 text-xs font-black text-emerald-400">
+						Ušetřeno oproti běžné ceně: {fmtRound(totalSaved)} Kč (−{savedPercent} %)
+					</div>
+				{/if}
+			</div>
+
+			<div class="max-h-48 overflow-auto rounded-xl border border-gray-800 bg-gray-900/60 p-2 text-left text-xs text-gray-300">
+				{#each cart as it}
+					<div class="flex justify-between py-0.5">
+						<span class="truncate pr-2">{it.qty}× {it.full_name}</span>
+						<span class="font-bold whitespace-nowrap">{fmtRound(unitPrice(it, tier) * it.qty)} Kč</span>
+					</div>
+				{/each}
+			</div>
+		</div>
+
+		<button class="btn bg-blue-600 py-3 text-base font-black" disabled={submittingOrder} onclick={finishSale}>
+			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Zaplaceno (Zapsat do Pohody)'}
+		</button>
+	</div>
+{/if}
+
+{#if learningBarcode}
+	<LearnModal
+		code={learningBarcode}
+		oncancel={() => (learningBarcode = '')}
+		onsaved={() => {
+			const c = learningBarcode;
+			learningBarcode = '';
+			scanOrAdd(c);
+		}}
+	/>
+{/if}

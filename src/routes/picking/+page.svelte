@@ -1,0 +1,200 @@
+<script lang="ts">
+	import { goto, invalidateAll } from '$app/navigation';
+	import { useBarcodeScanner } from '$lib/scanner.svelte';
+	import { error, ok } from '$lib/feedback.svelte';
+
+	let { data } = $props();
+	let syncing = $state(false);
+	let tab = $state<'b2b' | 'b2c'>('b2b');
+	let search = $state('');
+	let onlyPaidOrCod = $state(false);
+
+	// Priority score for sorting: Nevyřízená (0) -> Rozpracováno / Vyřizuje se (1) -> PICKED waiting for Pohoda (2)
+	function sortRank(o: (typeof data.orders)[number]): number {
+		if (o.status === 'PICKED') return 2;
+		if (o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se') return 1;
+		return 0;
+	}
+
+	const b2bOrders = $derived(data.orders.filter((o) => Boolean(o.customerIco) || o.isB2b));
+	const b2cOrders = $derived(data.orders.filter((o) => !o.customerIco && !o.isB2b));
+
+	const visibleOrders = $derived.by(() => {
+		const base = tab === 'b2b' ? b2bOrders : b2cOrders;
+		const q = search.trim().toLowerCase();
+		return base
+			.filter((o) => {
+				if (onlyPaidOrCod) {
+					const isCod = /dob[ií]rk/i.test(o.paymentType || '');
+					if (o.isPaid === false && !isCod) return false;
+				}
+				if (!q) return true;
+				return (
+					o.orderNumber.toLowerCase().includes(q) ||
+					o.customerName.toLowerCase().includes(q) ||
+					(o.customerIco || '').toLowerCase().includes(q)
+				);
+			})
+			.sort((a, b) => {
+				const r = sortRank(a) - sortRank(b);
+				if (r !== 0) return r;
+				return b.id - a.id;
+			});
+	});
+
+	async function sync() {
+		syncing = true;
+		const r = await (await fetch('/api/pohoda/sync-orders', { method: 'POST' })).json();
+		syncing = false;
+		if (r.ok) {
+			ok();
+			invalidateAll();
+		} else error(r.error);
+	}
+
+	useBarcodeScanner({
+		onScan: (code) => {
+			const match = data.orders.find((o) => o.orderNumber === code.trim());
+			if (match) goto(`/picking/${match.id}`);
+			else error('Nejdřív vyber objednávku');
+		},
+		onKey: (k) => {
+			if (k === '1') tab = 'b2b';
+			else if (k === '2') tab = 'b2c';
+			else if (k === '0') goto('/');
+		}
+	});
+</script>
+
+<div class="flex h-dvh flex-col bg-black">
+	<!-- Top header + B2B / B2C switch -->
+	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
+		<div class="flex items-center gap-2">
+			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+			<h1 class="flex-1 text-base font-black">Vychystávání</h1>
+			<button class="rounded-lg bg-purple-700 px-2.5 py-1 text-xs font-bold" disabled={syncing} onclick={sync}>
+				{syncing ? '…' : '⟳ Pohoda'}
+			</button>
+		</div>
+
+		<!-- B2B (Velkoobchod - podle IČO) vs B2C (Maloobchod) -->
+		<div class="grid grid-cols-2 gap-1.5">
+			<button
+				type="button"
+				class="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-black transition {tab === 'b2b'
+					? 'bg-blue-600 text-white ring-1 ring-blue-300'
+					: 'bg-gray-900 text-gray-400'}"
+				onclick={() => (tab = 'b2b')}
+			>
+				<span>🏢 Velkoobchod (IČO)</span>
+				<span class="rounded bg-black/40 px-1.5 py-0.5 text-[10px]">{b2bOrders.length}</span>
+			</button>
+			<button
+				type="button"
+				class="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-black transition {tab === 'b2c'
+					? 'bg-emerald-600 text-white ring-1 ring-emerald-300'
+					: 'bg-gray-900 text-gray-400'}"
+				onclick={() => (tab = 'b2c')}
+			>
+				<span>🛒 Maloobchod</span>
+				<span class="rounded bg-black/40 px-1.5 py-0.5 text-[10px]">{b2cOrders.length}</span>
+			</button>
+		</div>
+
+		<!-- Search & filter bar -->
+		<div class="flex gap-1.5">
+			<input
+				class="flex-1 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500"
+				placeholder="Hledat č. obj., firmu, IČO…"
+				bind:value={search}
+			/>
+			<button
+				type="button"
+				class="rounded-lg px-2 py-1 text-[10px] font-bold {onlyPaidOrCod
+					? 'bg-emerald-700 text-white'
+					: 'bg-gray-900 text-gray-400'}"
+				onclick={() => (onlyPaidOrCod = !onlyPaidOrCod)}
+			>
+				💳 Jen k expedici
+			</button>
+		</div>
+	</div>
+
+	<!-- Orders list -->
+	<div class="flex flex-1 flex-col gap-1.5 overflow-auto p-1.5">
+		{#each visibleOrders as o (o.id)}
+			{@const activeItems = o.items.filter((x) => !x.removed)}
+			{@const req = activeItems.reduce((s, x) => s + x.requestedQty, 0)}
+			{@const pick = activeItems.reduce((s, x) => s + x.pickedQty, 0)}
+			{@const isPicked = o.status === 'PICKED'}
+			{@const isInProgress = o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se'}
+			<a
+				href="/picking/{o.id}"
+				class="flex items-center gap-2 rounded-xl border px-2.5 py-2 {isPicked
+					? 'border-emerald-500/60 bg-emerald-950/30'
+					: isInProgress
+						? 'border-amber-500/50 bg-gray-900'
+						: 'border-gray-800 bg-gray-900'}"
+			>
+				<div class="min-w-0 flex-1">
+					<div class="flex items-center gap-1.5">
+						<span class="text-sm font-black text-white">{o.orderNumber}</span>
+						{#if o.customerIco}
+							<span class="rounded bg-blue-950 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-300">
+								IČO {o.customerIco}
+							</span>
+						{/if}
+						{#if o.orderDate}
+							<span class="text-[10px] text-gray-500">{o.orderDate.slice(5)}</span>
+						{/if}
+					</div>
+					<div class="truncate text-xs font-semibold text-gray-300">{o.customerName}</div>
+
+					<!-- Status & Payment badges from Shoptet intNote / Pohoda -->
+					<div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+						{#if isPicked}
+							<span class="rounded bg-emerald-600/30 px-1.5 py-0.5 font-bold text-emerald-300">
+								✔ Vychystáno (čeká na Pohodu)
+							</span>
+						{:else if o.status === 'PICKING'}
+							<span class="rounded bg-amber-500/30 px-1.5 py-0.5 font-bold text-amber-300">
+								Rozpracováno na čtečce
+							</span>
+						{:else if o.shoptetStatus === 'Vyřizuje se'}
+							<span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-bold text-amber-300">
+								Vyřizuje se
+							</span>
+						{:else}
+							<span class="rounded bg-rose-500/20 px-1.5 py-0.5 font-bold text-rose-300">
+								Nevyřízená
+							</span>
+						{/if}
+
+						{#if o.isPaid === true}
+							<span class="rounded bg-emerald-900/60 px-1.5 py-0.5 font-bold text-emerald-300">
+								platba=ANO
+							</span>
+						{:else if o.isPaid === false}
+							<span class="rounded bg-gray-800 px-1.5 py-0.5 text-gray-400">
+								platba=NE
+							</span>
+						{/if}
+
+						{#if o.paymentType}
+							<span class="text-gray-500">· {o.paymentType}</span>
+						{/if}
+					</div>
+				</div>
+
+				<div class="text-right">
+					<div class="text-base font-black text-white">{pick}/{req}</div>
+					<div class="text-[10px] text-gray-400">{activeItems.length} pol.</div>
+				</div>
+			</a>
+		{:else}
+			<div class="p-6 text-center text-xs text-gray-500">
+				Žádné objednávky v této kategorii.
+			</div>
+		{/each}
+	</div>
+</div>

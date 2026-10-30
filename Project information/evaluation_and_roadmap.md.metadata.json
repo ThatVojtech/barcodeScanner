@@ -1,0 +1,5 @@
+{
+  "summary": "Evaluation of user's 5 proposals (local hosting, PWA/kiosk, operator PINs, lease locks, swap search bug), findings about EAN overwriting in Pohoda verified against DB and live Pohoda, results of read-only Pohoda/Medusa probing, and a prioritized feature roadmap.",
+  "updatedAt": "2026-10-30T15:41:26.073471900Z",
+  "userFacing": true
+}

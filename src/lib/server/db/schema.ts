@@ -1,0 +1,174 @@
+import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, boolean, real } from 'drizzle-orm/pg-core';
+import { relations } from 'drizzle-orm';
+
+export const orderStatus = pgEnum('order_status', ['PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA']);
+
+export const products = pgTable(
+	'products',
+	{
+		id: serial('id').primaryKey(),
+		pohodaId: integer('pohoda_id').notNull().unique(),
+		code: varchar('code', { length: 64 }).notNull(),
+		name: text('name').notNull(),
+		pohodaEan: varchar('pohoda_ean', { length: 64 }),
+		eanDirty: boolean('ean_dirty').notNull().default(false),
+		purchasingPrice: real('purchasing_price').notNull().default(0),
+		weightedPurchasePrice: real('weighted_purchase_price').notNull().default(0),
+		sellingPrice: real('selling_price').notNull().default(0),
+		vatRate: integer('vat_rate').notNull().default(12),
+		stockQuantity: integer('stock_quantity').notNull().default(0),
+		reservedQuantity: integer('reserved_quantity').notNull().default(0),
+		updatedAt: timestamp('updated_at').notNull().defaultNow()
+	},
+	(t) => [index('products_code_idx').on(t.code)]
+);
+
+export const productBarcodes = pgTable(
+	'product_barcodes',
+	{
+		id: serial('id').primaryKey(),
+		barcode: varchar('barcode', { length: 64 }).notNull().unique(),
+		productId: integer('product_id')
+			.notNull()
+			.references(() => products.id, { onDelete: 'cascade' }),
+		multiplier: integer('multiplier').notNull().default(1),
+		label: varchar('label', { length: 100 }),
+		syncedToPohoda: boolean('synced_to_pohoda').notNull().default(false),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [index('product_barcodes_product_idx').on(t.productId)]
+);
+
+export const orders = pgTable('orders', {
+	id: serial('id').primaryKey(),
+	pohodaOrderId: integer('pohoda_order_id').notNull().unique(),
+	orderNumber: varchar('order_number', { length: 64 }).notNull(),
+	customerName: text('customer_name').notNull().default(''),
+	customerIco: varchar('customer_ico', { length: 32 }),
+	isB2b: boolean('is_b2b').notNull().default(false),
+	orderDate: varchar('order_date', { length: 16 }),
+	intNote: text('int_note'),
+	shoptetStatus: varchar('shoptet_status', { length: 32 }),
+	isPaid: boolean('is_paid'),
+	paymentType: varchar('payment_type', { length: 32 }),
+	status: orderStatus('status').notNull().default('PENDING'),
+	pohodaNote: text('pohoda_note'),
+	pickedBy: varchar('picked_by', { length: 16 }),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+export const orderItems = pgTable(
+	'order_items',
+	{
+		id: serial('id').primaryKey(),
+		orderId: integer('order_id')
+			.notNull()
+			.references(() => orders.id, { onDelete: 'cascade' }),
+		productId: integer('product_id')
+			.notNull()
+			.references(() => products.id),
+		originalProductId: integer('original_product_id').references(() => products.id),
+		requestedQty: integer('requested_qty').notNull(),
+		pickedQty: integer('picked_qty').notNull().default(0),
+		removed: boolean('removed').notNull().default(false)
+	},
+	(t) => [index('order_items_order_idx').on(t.orderId)]
+);
+
+export const posQueue = pgTable('pos_queue', {
+	id: serial('id').primaryKey(),
+	paymentMethod: varchar('payment_method', { length: 16 }).notNull().default('cash'),
+	tier: varchar('tier', { length: 16 }).notNull().default('moc'),
+	totalWithVat: real('total_with_vat').notNull().default(0),
+	itemsJson: text('items_json').notNull(),
+	syncedToPohoda: boolean('synced_to_pohoda').notNull().default(false),
+	pohodaOrderNumber: varchar('pohoda_order_number', { length: 64 }),
+	operatorCode: varchar('operator_code', { length: 16 }),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+export const partners = pgTable('partners', {
+	id: serial('id').primaryKey(),
+	name: text('name').notNull().unique(),
+	ico: varchar('ico', { length: 32 }),
+	city: text('city')
+});
+
+export const receivingQueue = pgTable('receiving_queue', {
+	id: serial('id').primaryKey(),
+	partnerName: text('partner_name').notNull(),
+	note: text('note'),
+	totalPcs: integer('total_pcs').notNull().default(0),
+	itemsJson: text('items_json').notNull(),
+	syncedToPohoda: boolean('synced_to_pohoda').notNull().default(false),
+	pohodaDocNumber: varchar('pohoda_doc_number', { length: 64 }),
+	operatorCode: varchar('operator_code', { length: 16 }),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+/** Warehouse workers; the PIN alone identifies them (unique among active operators) */
+export const operators = pgTable('operators', {
+	id: serial('id').primaryKey(),
+	name: text('name').notNull(),
+	code: varchar('code', { length: 16 }).notNull().unique(),
+	/** legacy hashed PIN (only for operators created before plain PINs) */
+	pinHash: text('pin_hash').notNull().default(''),
+	/** PIN in plain text: identification only (3–8 digits, prefix-free so the PDA can auto-login) */
+	pin: varchar('pin', { length: 8 }),
+	active: boolean('active').notNull().default(true),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+/** Allowed devices (PDAs). Enrolled once with a one-time code, then identified by a long-lived cookie token */
+export const devices = pgTable('devices', {
+	id: serial('id').primaryKey(),
+	name: text('name').notNull(),
+	token: varchar('token', { length: 64 }).unique(),
+	enrollCode: varchar('enroll_code', { length: 8 }),
+	enrollExpires: timestamp('enroll_expires'),
+	blocked: boolean('blocked').notNull().default(false),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	lastSeen: timestamp('last_seen')
+});
+
+/** Login sessions: operator sessions (PDA) and admin sessions (PC) */
+export const sessions = pgTable('sessions', {
+	token: varchar('token', { length: 64 }).primaryKey(),
+	operatorId: integer('operator_id').references(() => operators.id, { onDelete: 'cascade' }),
+	isAdmin: boolean('is_admin').notNull().default(false),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	lastSeen: timestamp('last_seen').notNull().defaultNow()
+});
+
+export const activityLog = pgTable(
+	'activity_log',
+	{
+		id: serial('id').primaryKey(),
+		operatorId: integer('operator_id').references(() => operators.id, { onDelete: 'set null' }),
+		operatorCode: varchar('operator_code', { length: 16 }),
+		action: varchar('action', { length: 40 }).notNull(),
+		ref: text('ref'),
+		details: text('details'),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [index('activity_log_created_idx').on(t.createdAt)]
+);
+
+export const productsRel = relations(products, ({ many }) => ({ barcodes: many(productBarcodes) }));
+export const barcodesRel = relations(productBarcodes, ({ one }) => ({
+	product: one(products, { fields: [productBarcodes.productId], references: [products.id] })
+}));
+export const ordersRel = relations(orders, ({ many }) => ({ items: many(orderItems) }));
+export const orderItemsRel = relations(orderItems, ({ one }) => ({
+	order: one(orders, { fields: [orderItems.orderId], references: [orders.id] }),
+	product: one(products, {
+		fields: [orderItems.productId],
+		references: [products.id],
+		relationName: 'activeProduct'
+	}),
+	originalProduct: one(products, {
+		fields: [orderItems.originalProductId],
+		references: [products.id],
+		relationName: 'originalProduct'
+	})
+}));

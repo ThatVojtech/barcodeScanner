@@ -1,0 +1,14 @@
+@import 'tailwindcss';
+
+html,
+body {
+	@apply bg-black text-white select-none;
+	font-size: 16px;
+	overscroll-behavior: none;
+}
+.btn {
+	@apply rounded-lg px-3 py-2.5 text-base font-bold active:scale-95;
+}
+.inp {
+	@apply w-full rounded-lg border border-gray-600 bg-gray-900 px-3 py-2 text-base text-white;
+}

@@ -1,0 +1,41 @@
+import { and, eq, gte, lt, type SQL } from 'drizzle-orm';
+import { activityLog } from './db/schema';
+
+export const ACTION_LABELS: Record<string, string> = {
+	login: 'Přihlášení',
+	logout: 'Odhlášení',
+	pick_scan: 'Vychystávání – pípnutí',
+	pick_fill: 'Vychystávání – doplnit vše',
+	pick_reset: 'Vychystávání – vynulovat',
+	pick_remove: 'Vychystávání – vyřazení',
+	pick_restore: 'Vychystávání – vrácení',
+	pick_swap: 'Vychystávání – záměna',
+	pick_revert: 'Vychystávání – zpět záměna',
+	order_complete: 'Objednávka dokončena',
+	receiving: 'Příjemka',
+	pos_sale: 'Prodej (POS)',
+	ean_add: 'EAN přidán',
+	ean_edit: 'EAN upraven',
+	ean_delete: 'EAN smazán',
+	pohoda_push: 'Odeslání fronty do Pohody',
+	pohoda_sync_orders: 'Stažení objednávek',
+	pohoda_sync_stock: 'Stažení skladu'
+};
+
+/** Log filter from query params (?op=JN&action=pick_scan&from=2026-10-01&to=2026-10-30), default last 7 days */
+export function logFilter(url: URL) {
+	const op = url.searchParams.get('op') ?? '';
+	const action = url.searchParams.get('action') ?? '';
+	const from = url.searchParams.get('from') || new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+	const to = url.searchParams.get('to') || new Date().toISOString().slice(0, 10);
+	const where: SQL[] = [
+		gte(activityLog.createdAt, new Date(`${from}T00:00:00`)),
+		lt(activityLog.createdAt, new Date(new Date(`${to}T00:00:00`).getTime() + 864e5))
+	];
+	if (op) where.push(eq(activityLog.operatorCode, op));
+	if (action) where.push(eq(activityLog.action, action));
+	return { op, action, from, to, where: and(...where) };
+}
+
+export const pragueTime = (d: Date) =>
+	d.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague', day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });

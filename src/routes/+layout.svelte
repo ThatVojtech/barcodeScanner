@@ -1,0 +1,119 @@
+<script lang="ts">
+	import '../app.css';
+	import { onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { ui, unlockAudio } from '$lib/feedback.svelte';
+	import PinLock from '$lib/components/PinLock.svelte';
+	let { children } = $props();
+
+	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
+	let me = $state<{ operator: { code: string; name: string } | null; hasOperators: boolean } | null>(null);
+
+	// The PIN lock applies to the PDA app, not to the admin pages on the PC
+	const isAdminArea = $derived(page.url.pathname.startsWith('/admin') || page.url.pathname === '/device');
+	const locked = $derived(!isAdminArea && me !== null && !me.operator);
+	$effect(() => {
+		ui.locked = locked;
+	});
+
+	async function checkStatus() {
+		try {
+			pohodaStatus = await (await fetch('/api/pohoda/status')).json();
+		} catch {}
+	}
+	async function checkMe() {
+		try {
+			me = await (await fetch('/api/auth/me')).json();
+		} catch {}
+	}
+
+	function logout() {
+		navigator.sendBeacon('/api/auth/logout');
+		if (me) me.operator = null;
+	}
+
+	onMount(() => {
+		checkStatus();
+		checkMe();
+		const id = setInterval(() => {
+			checkStatus();
+			checkMe();
+		}, 10000);
+		// Screen locked / app hidden -> log out; PIN is required again after unlocking
+		const onVis = () => {
+			if (document.visibilityState === 'hidden' && me?.operator && !isAdminArea) logout();
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			clearInterval(id);
+			document.removeEventListener('visibilitychange', onVis);
+		};
+	});
+
+	let lastKey = 0;
+	function onkeydown(e: KeyboardEvent) {
+		unlockAudio();
+		const now = performance.now();
+		const fast = now - lastKey < 50;
+		lastKey = now;
+		if (ui.alert && (e.key === 'Enter' || e.key === 'Escape') && !fast && Date.now() - ui.alertAt > 600) {
+			e.preventDefault();
+			ui.alert = '';
+		}
+	}
+</script>
+
+<svelte:window {onkeydown} onpointerdown={unlockAudio} />
+
+{#if locked}
+	<PinLock hasOperators={me?.hasOperators ?? true} onlogin={(op) => (me = { operator: op, hasOperators: true })} />
+{:else if me?.operator && !isAdminArea}
+	<button
+		type="button"
+		class="fixed right-1 bottom-1 z-20 rounded-full bg-gray-800/90 px-2 py-0.5 text-[11px] font-black text-gray-200"
+		title="Odhlásit"
+		onclick={logout}
+	>
+		👤 {me.operator.code} ⏏
+	</button>
+{/if}
+
+<div class="flex min-h-dvh flex-col">
+	{#if pohodaStatus && !pohodaStatus.online}
+		<a
+			href="/sync"
+			class="flex items-center justify-between bg-amber-600 px-2.5 py-1 text-xs font-black text-black"
+		>
+			<span>⚠ POHODA NEPŘIPOJENA (E-shop fallback)</span>
+			{#if pohodaStatus.pendingCount > 0}
+				<span class="rounded bg-black/25 px-1.5 py-0.5 text-[11px] text-white">
+					Ve frontě: {pohodaStatus.pendingCount}
+				</span>
+			{/if}
+		</a>
+	{:else if pohodaStatus?.online && pohodaStatus.pendingCount > 0}
+		<a
+			href="/sync"
+			class="flex items-center justify-between bg-emerald-700 px-2.5 py-1 text-xs font-black text-white"
+		>
+			<span>🟢 Pohoda připojena · Ve frontě: {pohodaStatus.pendingCount}</span>
+			<span class="rounded bg-black/30 px-1.5 py-0.5 text-[11px]">Zapsat →</span>
+		</a>
+	{/if}
+
+	{@render children()}
+</div>
+
+{#if ui.flash === 'ok'}
+	<div class="pointer-events-none fixed inset-0 z-40 bg-green-500/60"></div>
+{/if}
+
+{#if ui.alert}
+	<div class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-red-700 p-4 text-center">
+		<div class="text-6xl">⚠</div>
+		<div class="text-2xl font-black">{ui.alert}</div>
+		<button class="btn w-full bg-white text-red-700" onclick={() => Date.now() - ui.alertAt > 600 && (ui.alert = '')}>
+			OK (Enter)
+		</button>
+	</div>
+{/if}

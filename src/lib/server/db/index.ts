@@ -1,0 +1,180 @@
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
+import { drizzle as drizzlePg } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import { env } from '$env/dynamic/private';
+import * as schema from './schema';
+
+const url = env.DATABASE_URL ?? 'pglite://./pgdata';
+const isPgServer = url.startsWith('postgres://') || url.startsWith('postgresql://');
+
+// One PGlite instance per process: the dev server re-imports this module on code changes and a second
+// instance on the same pgdata folder could corrupt it, so the instance is kept on globalThis.
+const g = globalThis as unknown as { __wmsPglite?: PGlite };
+export const pglite = isPgServer ? null : (g.__wmsPglite ??= new PGlite(url.replace(/^pglite:\/\//, '') || './pgdata'));
+
+export const db = isPgServer
+	? drizzlePg(postgres(url, { max: 10 }), { schema })
+	: (drizzlePglite(pglite!, { schema }) as unknown as ReturnType<typeof drizzlePg<typeof schema>>);
+
+const initPromise = pglite
+	? pglite.exec(`
+		DO $$ BEGIN
+			CREATE TYPE order_status AS ENUM ('PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA');
+		EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+		CREATE TABLE IF NOT EXISTS products (
+			id serial PRIMARY KEY,
+			pohoda_id integer NOT NULL UNIQUE,
+			code varchar(64) NOT NULL,
+			name text NOT NULL,
+			pohoda_ean varchar(64),
+			stock_quantity integer NOT NULL DEFAULT 0,
+			reserved_quantity integer NOT NULL DEFAULT 0,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS pohoda_ean varchar(64);
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS ean_dirty boolean NOT NULL DEFAULT false;
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS purchasing_price real NOT NULL DEFAULT 0;
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS weighted_purchase_price real NOT NULL DEFAULT 0;
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS selling_price real NOT NULL DEFAULT 0;
+		ALTER TABLE products ADD COLUMN IF NOT EXISTS vat_rate integer NOT NULL DEFAULT 12;
+		CREATE INDEX IF NOT EXISTS products_code_idx ON products (code);
+
+		CREATE TABLE IF NOT EXISTS product_barcodes (
+			id serial PRIMARY KEY,
+			barcode varchar(64) NOT NULL UNIQUE,
+			product_id integer NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+			multiplier integer NOT NULL DEFAULT 1,
+			label varchar(100),
+			synced_to_pohoda boolean NOT NULL DEFAULT false,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		ALTER TABLE product_barcodes ADD COLUMN IF NOT EXISTS synced_to_pohoda boolean NOT NULL DEFAULT false;
+		CREATE INDEX IF NOT EXISTS product_barcodes_product_idx ON product_barcodes (product_id);
+
+		-- Backfill synced_to_pohoda for initial Pohoda EANs if not yet set
+		UPDATE product_barcodes SET synced_to_pohoda = true WHERE label = 'Kus (Pohoda)' AND synced_to_pohoda = false;
+		UPDATE products p
+		SET pohoda_ean = b.barcode
+		FROM product_barcodes b
+		WHERE b.product_id = p.id AND b.label = 'Kus (Pohoda)' AND p.pohoda_ean IS NULL;
+
+		CREATE TABLE IF NOT EXISTS orders (
+			id serial PRIMARY KEY,
+			pohoda_order_id integer NOT NULL UNIQUE,
+			order_number varchar(64) NOT NULL,
+			customer_name text NOT NULL DEFAULT '',
+			customer_ico varchar(32),
+			is_b2b boolean NOT NULL DEFAULT false,
+			order_date varchar(16),
+			int_note text,
+			shoptet_status varchar(32),
+			is_paid boolean,
+			payment_type varchar(32),
+			status order_status NOT NULL DEFAULT 'PENDING',
+			pohoda_note text,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_ico varchar(32);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_b2b boolean NOT NULL DEFAULT false;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS order_date varchar(16);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS int_note text;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS shoptet_status varchar(32);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS is_paid boolean;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_type varchar(32);
+
+		CREATE TABLE IF NOT EXISTS order_items (
+			id serial PRIMARY KEY,
+			order_id integer NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+			product_id integer NOT NULL REFERENCES products(id),
+			original_product_id integer REFERENCES products(id),
+			requested_qty integer NOT NULL,
+			picked_qty integer NOT NULL DEFAULT 0,
+			removed boolean NOT NULL DEFAULT false
+		);
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS original_product_id integer REFERENCES products(id);
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS removed boolean NOT NULL DEFAULT false;
+		CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
+
+		CREATE TABLE IF NOT EXISTS pos_queue (
+			id serial PRIMARY KEY,
+			payment_method varchar(16) NOT NULL DEFAULT 'cash',
+			tier varchar(16) NOT NULL DEFAULT 'moc',
+			total_with_vat real NOT NULL DEFAULT 0,
+			items_json text NOT NULL,
+			synced_to_pohoda boolean NOT NULL DEFAULT false,
+			pohoda_order_number varchar(64),
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+
+		CREATE TABLE IF NOT EXISTS partners (
+			id serial PRIMARY KEY,
+			name text NOT NULL UNIQUE,
+			ico varchar(32),
+			city text
+		);
+
+		CREATE TABLE IF NOT EXISTS receiving_queue (
+			id serial PRIMARY KEY,
+			partner_name text NOT NULL,
+			note text,
+			total_pcs integer NOT NULL DEFAULT 0,
+			items_json text NOT NULL,
+			synced_to_pohoda boolean NOT NULL DEFAULT false,
+			pohoda_doc_number varchar(64),
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS picked_by varchar(16);
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
+
+		CREATE TABLE IF NOT EXISTS operators (
+			id serial PRIMARY KEY,
+			name text NOT NULL,
+			code varchar(16) NOT NULL UNIQUE,
+			pin_hash text NOT NULL,
+			active boolean NOT NULL DEFAULT true,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		ALTER TABLE operators ADD COLUMN IF NOT EXISTS pin varchar(8);
+		ALTER TABLE operators ALTER COLUMN pin_hash SET DEFAULT '';
+		CREATE TABLE IF NOT EXISTS devices (
+			id serial PRIMARY KEY,
+			name text NOT NULL,
+			token varchar(64) UNIQUE,
+			enroll_code varchar(8),
+			enroll_expires timestamp,
+			blocked boolean NOT NULL DEFAULT false,
+			created_at timestamp NOT NULL DEFAULT now(),
+			last_seen timestamp
+		);
+		CREATE TABLE IF NOT EXISTS sessions (
+			token varchar(64) PRIMARY KEY,
+			operator_id integer REFERENCES operators(id) ON DELETE CASCADE,
+			is_admin boolean NOT NULL DEFAULT false,
+			created_at timestamp NOT NULL DEFAULT now(),
+			last_seen timestamp NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS activity_log (
+			id serial PRIMARY KEY,
+			operator_id integer REFERENCES operators(id) ON DELETE SET NULL,
+			operator_code varchar(16),
+			action varchar(40) NOT NULL,
+			ref text,
+			details text,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS activity_log_created_idx ON activity_log (created_at);
+
+		-- Seed initial partners from existing orders if partners table is empty
+		INSERT INTO partners (name)
+		SELECT DISTINCT customer_name FROM orders WHERE customer_name <> ''
+		ON CONFLICT (name) DO NOTHING;
+	`)
+	: Promise.resolve();
+
+export async function ensureDb() {
+	await initPromise;
+}

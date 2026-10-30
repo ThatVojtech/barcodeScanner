@@ -1,0 +1,457 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { useBarcodeScanner } from '$lib/scanner.svelte';
+	import { ok, buzz, error } from '$lib/feedback.svelte';
+	import LearnModal from '$lib/components/LearnModal.svelte';
+
+	let { data } = $props();
+	// svelte-ignore state_referenced_locally
+	let order = $state(data.order);
+	let learning = $state('');
+	let lastCode = $state('');
+	let countPrompt = $state(false);
+	let countValue = $state<number | null>(null);
+	let busy = $state(false);
+	let lastMsg = $state('');
+
+	// Context menu (⋯) & swap state per order item
+	let menuItemId = $state<number | null>(null);
+	let swapItemId = $state<number | null>(null);
+	let swapQuery = $state('');
+	let swapResults = $state<{ id: number; code: string; name: string; stockQuantity: number }[]>([]);
+	let swapSearching = $state(false);
+	let searchTimer: ReturnType<typeof setTimeout>;
+
+	const activeItems = $derived(order.items.filter((i) => !i.removed));
+	const removedItems = $derived(order.items.filter((i) => i.removed));
+	const candidates = $derived(activeItems.map((i) => i.product));
+	const done = $derived(
+		activeItems.length > 0 && activeItems.every((i) => i.pickedQty >= i.requestedQty)
+	);
+	const locked = $derived(order.status === 'SYNCED_TO_POHODA');
+
+	async function post(body: object) {
+		busy = true;
+		try {
+			const r = await (
+				await fetch(`/api/picking/${order.id}/scan`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(body)
+				})
+			).json();
+			if (r.order) order = r.order;
+			return r;
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+			return null;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function scan(code: string, count = 1) {
+		// If swap mode is open for an item, scanning a barcode swaps that item automatically!
+		if (swapItemId !== null) {
+			await swapByBarcode(swapItemId, code);
+			return;
+		}
+		const r = await post({ barcode: code, count });
+		if (!r) return;
+		if (r.ok) {
+			ok();
+			lastCode = code;
+			lastMsg = r.message;
+		} else if (r.unknown) {
+			buzz();
+			learning = code;
+		} else error(r.message);
+	}
+
+	async function fillWholeLine(itemId: number, productName: string, requestedQty: number) {
+		if (busy || locked) return;
+		const r = await post({ fillItemId: itemId });
+		if (r?.ok) {
+			ok();
+			menuItemId = null;
+			lastMsg = `✔ Odškrtnuto vše (${requestedQty} ks) · ${productName}`;
+		}
+	}
+
+	async function removeLine(itemId: number, productName: string) {
+		if (busy || locked) return;
+		const r = await post({ removeItemId: itemId });
+		if (r?.ok) {
+			ok();
+			menuItemId = null;
+			swapItemId = null;
+			lastMsg = `🗑 Vyřazeno z objednávky: ${productName}`;
+		}
+	}
+
+	async function restoreLine(itemId: number, productName: string) {
+		if (busy || locked) return;
+		const r = await post({ restoreItemId: itemId });
+		if (r?.ok) {
+			ok();
+			lastMsg = `↶ Vráceno do objednávky: ${productName}`;
+		}
+	}
+
+	async function revertSwapLine(itemId: number) {
+		if (busy || locked) return;
+		const r = await post({ revertSwapItemId: itemId });
+		if (r?.ok) {
+			ok();
+			menuItemId = null;
+			swapItemId = null;
+			lastMsg = r.message || 'Vrácen původní produkt';
+		}
+	}
+
+	function toggleMenu(itemId: number) {
+		if (menuItemId === itemId) {
+			menuItemId = null;
+			swapItemId = null;
+		} else {
+			menuItemId = itemId;
+			swapItemId = null;
+			swapQuery = '';
+			swapResults = [];
+		}
+	}
+
+	function openSwapMode(itemId: number) {
+		swapItemId = swapItemId === itemId ? null : itemId;
+		swapQuery = '';
+		swapResults = [];
+	}
+
+	function onSwapQueryInput() {
+		clearTimeout(searchTimer);
+		const q = swapQuery.trim();
+		if (q.length < 2) {
+			swapResults = [];
+			return;
+		}
+		searchTimer = setTimeout(async () => {
+			swapSearching = true;
+			try {
+				const r = await (await fetch(`/api/products/search?q=${encodeURIComponent(q)}`)).json();
+				swapResults = Array.isArray(r) ? r : [];
+			} catch {
+				swapResults = [];
+			} finally {
+				swapSearching = false;
+			}
+		}, 180);
+	}
+
+	async function swapByProduct(itemId: number, newProductId: number) {
+		if (busy || locked) return;
+		const r = await post({ swapItemId: itemId, newProductId });
+		if (!r) return;
+		if (r.ok) {
+			ok();
+			lastMsg = r.message;
+			swapItemId = null;
+			menuItemId = null;
+		} else {
+			error(r.message);
+		}
+	}
+
+	async function swapByBarcode(itemId: number, barcode: string) {
+		if (busy || locked) return;
+		const r = await post({ swapItemId: itemId, barcode });
+		if (!r) return;
+		if (r.ok) {
+			ok();
+			lastMsg = r.message;
+			swapItemId = null;
+			menuItemId = null;
+		} else if (r.unknown) {
+			error(`Neznámý EAN (${barcode}) – vyhledej produkt podle názvu nebo kódu níže.`);
+			swapQuery = barcode;
+			onSwapQueryInput();
+		} else {
+			error(r.message);
+		}
+	}
+
+	async function submitCount(e: Event) {
+		e.preventDefault();
+		const n = Math.trunc(Number(countValue));
+		countPrompt = false;
+		countValue = null;
+		if (n > 1 && lastCode) await scan(lastCode, n - 1);
+	}
+
+	async function complete() {
+		if (!confirm('Potvrdit vychystání a odeslat do Pohody?')) return;
+		busy = true;
+		const r = await (await fetch(`/api/picking/${order.id}/complete`, { method: 'POST' })).json();
+		busy = false;
+		if (r.ok) {
+			ok();
+			goto('/picking');
+		} else error(r.error);
+	}
+
+	useBarcodeScanner({
+		onScan: (c) => !busy && !locked && scan(c),
+		enabled: () => !learning && !countPrompt,
+		onKey: (k) => {
+			if (swapItemId !== null) return;
+			if (k === '*' && lastCode) countPrompt = true;
+			else if (k === '0') goto('/picking');
+		}
+	});
+</script>
+
+<div class="flex flex-1 flex-col gap-1.5 p-2">
+	<div class="flex items-center gap-2 border-b border-gray-800 pb-1.5">
+		<a href="/picking" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+		<div class="min-w-0 flex-1">
+			<div class="flex items-center gap-1.5">
+				<span class="text-base font-black">{order.orderNumber}</span>
+				{#if order.customerIco}
+					<span class="rounded bg-blue-950 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-300">
+						IČO {order.customerIco}
+					</span>
+				{/if}
+				{#if order.isPaid === true}
+					<span class="rounded bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+						platba=ANO
+					</span>
+				{:else if order.isPaid === false}
+					<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-400">
+						platba=NE
+					</span>
+				{/if}
+			</div>
+			<div class="truncate text-xs text-gray-400">{order.customerName}</div>
+		</div>
+	</div>
+
+	{#if lastMsg}
+		<div class="rounded bg-gray-900 px-2 py-1 text-xs text-emerald-300">
+			{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
+		</div>
+	{/if}
+
+	<div class="flex flex-1 flex-col gap-1.5 overflow-auto">
+		{#each activeItems as it (it.id)}
+			{@const full = it.pickedQty >= it.requestedQty}
+			{@const menuOpen = menuItemId === it.id}
+			{@const swapOpen = swapItemId === it.id}
+			<div
+				class="flex flex-col rounded-xl {full
+					? 'bg-emerald-900/80 ring-1 ring-emerald-500/50'
+					: it.pickedQty > 0
+						? 'bg-amber-900/70'
+						: 'bg-gray-900'}"
+			>
+				<!-- Main item row -->
+				<div class="flex items-center gap-1.5 p-2">
+					<div class="min-w-0 flex-1">
+						<div class="text-xs font-bold leading-snug text-white">{it.product.name}</div>
+						<div class="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-300">
+							<span class="font-mono font-semibold">{it.product.code}</span>
+							{#if it.originalProduct}
+								<span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-300">
+									🔄 Záměna za: <span class="line-through">{it.originalProduct.code} – {it.originalProduct.name}</span>
+								</span>
+							{/if}
+						</div>
+					</div>
+
+					<div class="text-base font-black whitespace-nowrap">{it.pickedQty}/{it.requestedQty}</div>
+
+					{#if !locked}
+						{#if !full}
+							<button
+								type="button"
+								class="rounded-lg bg-emerald-600 px-2 py-1.5 text-xs font-black text-white active:scale-95"
+								title="Zakliknout celý počet jako vychystaný"
+								onclick={() => fillWholeLine(it.id, it.product.name, it.requestedQty)}
+							>
+								✔ Vše
+							</button>
+						{/if}
+						<button
+							type="button"
+							class="rounded-lg px-2 py-1.5 text-sm font-black transition {menuOpen
+								? 'bg-amber-500 text-black'
+								: 'bg-black/40 text-gray-300'}"
+							title="Možnosti položky (zaměnit / odstranit)"
+							onclick={() => toggleMenu(it.id)}
+						>
+							⋯
+						</button>
+					{/if}
+				</div>
+
+				<!-- Expandable context menu under the item (3 dots) -->
+				{#if menuOpen && !locked}
+					<div class="flex flex-col gap-1.5 border-t border-white/10 bg-black/50 p-2 rounded-b-xl">
+						<div class="flex flex-wrap gap-1.5">
+							<button
+								type="button"
+								class="flex flex-1 items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition {swapOpen
+									? 'bg-amber-500 text-black'
+									: 'bg-blue-700 text-white'}"
+								onclick={() => openSwapMode(it.id)}
+							>
+								🔄 Zaměnit produkt
+							</button>
+
+							<button
+								type="button"
+								class="flex items-center justify-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-xs font-bold text-white"
+								onclick={() => removeLine(it.id, it.product.name)}
+							>
+								🗑 Odstranit
+							</button>
+
+							{#if it.originalProduct}
+								<button
+									type="button"
+									class="rounded-lg bg-gray-700 px-2.5 py-1.5 text-xs font-bold text-gray-200"
+									onclick={() => revertSwapLine(it.id)}
+								>
+									↶ Původní ({it.originalProduct.code})
+								</button>
+							{/if}
+
+							{#if it.pickedQty > 0}
+								<button
+									type="button"
+									class="rounded-lg bg-gray-800 px-2.5 py-1.5 text-xs font-bold text-gray-300"
+									onclick={() => post({ resetItemId: it.id })}
+								>
+									↺ Vynulovat (0/{it.requestedQty})
+								</button>
+							{/if}
+						</div>
+
+						<!-- Swap panel: scan barcode OR search by name/code -->
+						{#if swapOpen}
+							<div class="mt-0.5 flex flex-col gap-1.5 rounded-lg border border-amber-500/40 bg-gray-950 p-2">
+								<div class="flex items-center justify-between text-[11px] font-bold text-amber-300">
+									<span>📷 Pípni EAN nového produktu NEBO vyhledej:</span>
+									<button
+										type="button"
+										class="text-xs text-gray-400 px-1"
+										onclick={() => (swapItemId = null)}
+									>
+										✕
+									</button>
+								</div>
+								<input
+									class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-xs text-white placeholder-gray-500"
+									placeholder="Hledat název, kód nebo EAN náhradního produktu…"
+									bind:value={swapQuery}
+									oninput={onSwapQueryInput}
+								/>
+
+								{#if swapSearching}
+									<div class="text-[11px] text-gray-400">Hledám ve skladu…</div>
+								{:else if swapResults.length > 0}
+									<div class="flex max-h-40 flex-col gap-1 overflow-auto">
+										{#each swapResults as sp (sp.id)}
+											<button
+												type="button"
+												class="flex items-center justify-between rounded-lg bg-gray-900 px-2 py-1.5 text-left text-xs hover:bg-gray-800 active:bg-blue-900"
+												onclick={() => swapByProduct(it.id, sp.id)}
+											>
+												<div class="min-w-0 flex-1">
+													<div class="truncate font-bold text-white">{sp.name}</div>
+													<div class="font-mono text-[10px] text-gray-400">{sp.code}</div>
+												</div>
+												<span class="ml-2 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-bold {sp.stockQuantity > 0 ? 'text-emerald-400' : 'text-gray-400'}">
+													{sp.stockQuantity} ks
+												</span>
+											</button>
+										{/each}
+									</div>
+								{:else if swapQuery.trim().length >= 2}
+									<div class="text-[11px] text-gray-500">Žádný produkt nenalezen.</div>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/each}
+
+		<!-- Removed items (vyřazené z objednávky -> smažou se v Pohodě) -->
+		{#if removedItems.length > 0}
+			<div class="mt-1 text-[10px] font-bold uppercase tracking-wider text-rose-400">
+				Vyřazeno z objednávky (v Pohodě se smaže):
+			</div>
+			{#each removedItems as rm (rm.id)}
+				<div class="flex items-center gap-2 rounded-xl border border-rose-900/50 bg-rose-950/20 p-2 opacity-75">
+					<div class="min-w-0 flex-1">
+						<div class="text-xs font-bold line-through text-gray-400">
+							{(rm.originalProduct ?? rm.product).name}
+						</div>
+						<div class="text-[10px] text-rose-300">
+							<span class="font-mono">{(rm.originalProduct ?? rm.product).code}</span> · {rm.requestedQty} ks · 🗑 Vyřazeno
+						</div>
+					</div>
+					{#if !locked}
+						<button
+							type="button"
+							class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold text-gray-200"
+							onclick={() => restoreLine(rm.id, (rm.originalProduct ?? rm.product).name)}
+						>
+							↶ Vrátit
+						</button>
+					{/if}
+				</div>
+			{/each}
+		{/if}
+	</div>
+
+	{#if done && !locked}
+		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={complete}>
+			✔ Hotovo → Pohoda
+		</button>
+	{:else if locked}
+		<div class="mt-auto rounded bg-gray-800 p-2.5 text-center text-xs">
+			Odesláno do Pohody · {order.pohodaNote}
+		</div>
+	{/if}
+</div>
+
+{#if countPrompt}
+	<form class="fixed inset-0 z-30 flex flex-col justify-center gap-3 bg-gray-950 p-4" onsubmit={submitCount}>
+		<div class="text-base font-bold">Kolik balení celkem? (kód {lastCode}, 1 už započteno)</div>
+		<!-- svelte-ignore a11y_autofocus -->
+		<input
+			class="inp text-center text-3xl font-black"
+			type="number"
+			min="1"
+			inputmode="numeric"
+			bind:value={countValue}
+			autofocus
+			onkeydown={(e) => e.key === 'Escape' && (countPrompt = false)}
+		/>
+		<button class="btn bg-green-600">OK</button>
+		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
+	</form>
+{/if}
+
+{#if learning}
+	<LearnModal
+		code={learning}
+		{candidates}
+		oncancel={() => (learning = '')}
+		onsaved={() => {
+			const c = learning;
+			learning = '';
+			scan(c);
+		}}
+	/>
+{/if}

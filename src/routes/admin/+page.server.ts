@@ -1,0 +1,147 @@
+import { fail, redirect } from '@sveltejs/kit';
+import { asc, desc, eq, sql } from 'drizzle-orm';
+import { db } from '$lib/server/db';
+import { activityLog, operators } from '$lib/server/db/schema';
+import { ADMIN_COOKIE, deleteSession, isValidPin, pinConflict } from '$lib/server/auth';
+import { ACTION_LABELS, logFilter, pragueTime } from '$lib/server/activity';
+import { backupDir, createBackup, listBackups } from '$lib/server/backup';
+import { devices } from '$lib/server/db/schema';
+import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
+
+export const load = async ({ url }) => {
+	const f = logFilter(url);
+	const [ops, logs, summary, backups, devs] = await Promise.all([
+		db
+			.select({ id: operators.id, name: operators.name, code: operators.code, pin: operators.pin, active: operators.active })
+			.from(operators)
+			.orderBy(desc(operators.active), asc(operators.name)),
+		db.select().from(activityLog).where(f.where).orderBy(desc(activityLog.id)).limit(500),
+		db
+			.select({ code: activityLog.operatorCode, action: activityLog.action, n: sql<number>`count(*)::int` })
+			.from(activityLog)
+			.where(f.where)
+			.groupBy(activityLog.operatorCode, activityLog.action),
+		listBackups(),
+		db.select().from(devices).orderBy(asc(devices.name))
+	]);
+	const now = Date.now();
+	return {
+		devices: devs.map((d) => ({
+			id: d.id,
+			name: d.name,
+			blocked: d.blocked,
+			enrolled: Boolean(d.token),
+			code: d.enrollCode && d.enrollExpires && d.enrollExpires.getTime() > now ? d.enrollCode : null,
+			codeUntil: d.enrollExpires ? pragueTime(d.enrollExpires) : null,
+			lastSeen: d.lastSeen ? pragueTime(d.lastSeen) : null
+		})),
+		backups: backups.slice(0, 10).map((b) => ({ name: b.name, sizeMb: (b.size / 1048576).toFixed(1), time: pragueTime(b.createdAt) })),
+		backupCount: backups.length,
+		backupDir: backupDir(),
+		operators: ops,
+		logs: logs.map((l) => ({ ...l, time: pragueTime(l.createdAt) })),
+		summary,
+		filter: { op: f.op, action: f.action, from: f.from, to: f.to },
+		actionLabels: ACTION_LABELS
+	};
+};
+
+const CODE_RE = /^[A-Z0-9]{1,8}$/;
+
+function readOperatorForm(fd: FormData) {
+	return {
+		name: String(fd.get('name') ?? '').trim(),
+		code: String(fd.get('code') ?? '').trim().toUpperCase(),
+		pin: String(fd.get('pin') ?? '').trim()
+	};
+}
+
+async function codeTaken(code: string, exceptId?: number) {
+	const [dup] = await db.select({ id: operators.id }).from(operators).where(eq(operators.code, code));
+	return Boolean(dup && dup.id !== exceptId);
+}
+
+export const actions = {
+	create: async ({ request }) => {
+		const { name, code, pin } = readOperatorForm(await request.formData());
+		if (!name || !CODE_RE.test(code)) return fail(400, { error: 'Vyplň jméno a zkratku (A–Z, 0–9, max 8 znaků)' });
+		if (!isValidPin(pin)) return fail(400, { error: 'PIN musí mít 3–8 číslic' });
+		const clash = await pinConflict(pin);
+		if (clash) return fail(400, { error: clash });
+		if (await codeTaken(code)) return fail(400, { error: `Zkratka ${code} už existuje` });
+		await db.insert(operators).values({ name, code, pin });
+		return { success: `Skladník ${name} (${code}) přidán` };
+	},
+	update: async ({ request }) => {
+		const fd = await request.formData();
+		const id = Number(fd.get('id'));
+		const { name, code, pin } = readOperatorForm(fd);
+		const set: Partial<typeof operators.$inferInsert> = {};
+		if (name) set.name = name;
+		if (code) {
+			if (!CODE_RE.test(code)) return fail(400, { error: 'Zkratka: A–Z, 0–9, max 8 znaků' });
+			if (await codeTaken(code, id)) return fail(400, { error: `Zkratka ${code} už existuje` });
+			set.code = code;
+		}
+		if (pin) {
+			if (!isValidPin(pin)) return fail(400, { error: 'PIN musí mít 3–8 číslic' });
+			const clash = await pinConflict(pin, id);
+			if (clash) return fail(400, { error: clash });
+			set.pin = pin;
+			set.pinHash = '';
+		}
+		if (Object.keys(set).length) await db.update(operators).set(set).where(eq(operators.id, id));
+		return { success: 'Uloženo' };
+	},
+	toggle: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		const [op] = await db.select().from(operators).where(eq(operators.id, id));
+		if (!op) return fail(404, { error: 'Skladník nenalezen' });
+		await db.update(operators).set({ active: !op.active }).where(eq(operators.id, id));
+		return { success: op.active ? `${op.name} deaktivován` : `${op.name} znovu aktivní` };
+	},
+	/** Delete only operators with no activity yet (typos / tests); otherwise deactivate */
+	remove: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		const [used] = await db.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.operatorId, id)).limit(1);
+		if (used) return fail(400, { error: 'Skladník už má záznamy v logu – místo smazání ho deaktivuj' });
+		await db.delete(operators).where(eq(operators.id, id));
+		return { success: 'Skladník smazán' };
+	},
+	deviceAdd: async ({ request }) => {
+		const name = String((await request.formData()).get('name') ?? '').trim();
+		if (!name) return fail(400, { error: 'Pojmenuj zařízení (např. PDA 1)' });
+		const d = await createDeviceEnrollment(name);
+		return { success: `Kód pro ${name}: ${d.enrollCode} (platí 30 minut) – zadej ho na zařízení` };
+	},
+	deviceRenew: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		const code = await renewDeviceEnrollment(id);
+		return { success: `Nový kód: ${code} (platí 30 minut). Původní registrace zařízení přestala platit.` };
+	},
+	deviceBlock: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		const [d] = await db.select().from(devices).where(eq(devices.id, id));
+		if (!d) return fail(404, { error: 'Zařízení nenalezeno' });
+		await db.update(devices).set({ blocked: !d.blocked }).where(eq(devices.id, id));
+		return { success: d.blocked ? `${d.name} odblokováno` : `${d.name} zablokováno` };
+	},
+	deviceRemove: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		await db.delete(devices).where(eq(devices.id, id));
+		return { success: 'Zařízení odebráno' };
+	},
+	backup: async () => {
+		try {
+			const b = await createBackup();
+			return { success: `Záloha ${b.name} vytvořena (${(b.size / 1048576).toFixed(1)} MB)` };
+		} catch (e) {
+			return fail(500, { error: 'Záloha selhala: ' + (e as Error).message });
+		}
+	},
+	logout: async ({ cookies }) => {
+		await deleteSession(cookies.get(ADMIN_COOKIE));
+		cookies.delete(ADMIN_COOKIE, { path: '/' });
+		redirect(303, '/admin/login');
+	}
+};
