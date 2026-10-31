@@ -15,10 +15,6 @@
 
 	type DiffItem = { code: string; name: string; isNew: boolean; changes: string[] };
 	let pullPreviewDiffs = $state<DiffItem[] | null>(null);
-	let lastPushChanges = $state<{ code: string; name: string; oldEan: string | null; newEan: string }[] | null>(null);
-	let lastPosSynced = $state<{ id: number; orderNumber: string; totalWithVat: number }[] | null>(null);
-	let lastPrijemkySynced = $state<{ id: number; partnerName: string; docNumber: string; totalPcs: number }[] | null>(null);
-	let lastPickedSynced = $state<{ orderNumber: string; producedId: string }[] | null>(null);
 	let lastPullMessage = $state('');
 
 	// Hidden global settings (5 taps on "Synchronizace" header)
@@ -46,23 +42,61 @@
 		}
 	}
 
-	async function pushToPohoda() {
+	// Two-tap confirmation for anything that creates documents in Pohoda
+	let armed = $state('');
+	let armTimer: ReturnType<typeof setTimeout>;
+	function confirmTap(key: string) {
+		if (armed === key) {
+			armed = '';
+			return true;
+		}
+		armed = key;
+		clearTimeout(armTimer);
+		armTimer = setTimeout(() => (armed = ''), 4000);
+		return false;
+	}
+
+	type PushResult = { text: string; ok: boolean };
+	let pushResults = $state<PushResult[]>([]);
+
+	async function push(kind: string, ids?: number[], force = false, key = kind) {
 		if (running) return;
-		running = 'push';
-		lastPushChanges = null;
-		lastPosSynced = null;
-		lastPrijemkySynced = null;
-		lastPickedSynced = null;
+		if (!confirmTap(key + (ids?.join(',') ?? ''))) return;
+		running = key;
+		pushResults = [];
 		try {
-			const r = await (await fetch('/api/pohoda/push', { method: 'POST' })).json();
-			if (r.ok) {
-				lastPushChanges = r.changes ?? [];
-				lastPosSynced = r.posSynced ?? [];
-				lastPrijemkySynced = r.prijemkySynced ?? [];
-				lastPickedSynced = r.pickedSynced ?? [];
-				ok();
-				await invalidateAll();
-			} else error(r.error);
+			const r = await (
+				await fetch('/api/pohoda/push', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ kind, ids, force })
+				})
+			).json();
+			if (!r.ok) {
+				error(r.error);
+				return;
+			}
+			const out: PushResult[] = [];
+			for (const c of r.changes ?? []) out.push({ ok: true, text: `EAN ${c.code}: ${c.newEan}` });
+			for (const x of r.results ?? []) {
+				if (kind === 'orders') {
+					const o = data.pendingToPohoda.pickedOrders.find((p) => p.id === x.id);
+					out.push({
+						ok: x.ok && !x.warnings?.length,
+						text: x.ok
+							? `Obj. ${o?.orderNumber ?? x.id} → výdejka ${x.vydejka || 'OK'}${x.warnings?.length ? ' ⚠ ' + x.warnings.join('; ') : ''}`
+							: `Obj. ${o?.orderNumber ?? x.id}: ${x.error}`
+					});
+				} else if (kind === 'pos') {
+					out.push({ ok: x.ok, text: x.ok ? `Pokladna #${x.id} → obj. ${x.orderNumber}, výdejka ${x.vydejkaNumber}` : `Pokladna #${x.id}: ${x.error}` });
+				} else if (kind === 'prijemky') {
+					out.push({ ok: x.ok, text: x.ok ? `Příjemka #${x.id} → ${x.docNumber}` : `Příjemka #${x.id}: ${x.error}` });
+				}
+			}
+			pushResults = out;
+			if (out.every((o) => o.ok)) ok();
+			else error('Něco se nepovedlo – viz výsledek');
+			await invalidateAll();
 		} catch (e) {
 			error((e as Error).message);
 		} finally {
@@ -142,8 +176,7 @@
 		onScan: () => {},
 		enabled: () => !showHiddenSettings,
 		onKey: (k) => {
-			if (k === '1' && totalPendingToPohoda > 0) pushToPohoda();
-			else if (k === '2') checkPullPreview();
+			if (k === '2') checkPullPreview();
 			else if (k === '3') syncOrders();
 			else if (k === '0') goto('/');
 		}
@@ -174,8 +207,51 @@
 			</div>
 		</div>
 
-		{#if totalPendingToPohoda > 0}
-			<div class="mt-1.5 text-xs font-bold text-gray-300">Změny do Pohody:</div>
+		<div class="mt-0.5 text-[11px] text-gray-400">Nic se neodešle samo – každé tlačítko je potřeba ťuknout dvakrát.</div>
+
+		{#if pushResults.length}
+			<div class="mt-2 flex flex-col gap-0.5 rounded-lg bg-gray-950 p-2 text-xs">
+				{#each pushResults as pr}
+					<div class={pr.ok ? 'text-emerald-300' : 'text-red-300'}>{pr.ok ? '✔' : '✖'} {pr.text}</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if data.pendingToPohoda.pickedOrders.length}
+			<div class="mt-2 text-xs font-black text-emerald-300">Výdejky k vychystaným objednávkám</div>
+			<div class="mt-1 flex flex-col gap-1.5">
+				{#each data.pendingToPohoda.pickedOrders as po (po.id)}
+					{@const key = 'orders' + po.id}
+					<div class="rounded-lg bg-gray-950 p-2 text-xs">
+						<div class="font-bold text-white">
+							{po.orderNumber} – {po.customerName}
+							<span class="font-normal text-gray-400">({po.totalPcs} ks{po.pickedBy ? `, ${po.pickedBy}` : ''})</span>
+						</div>
+						<div class="mt-1 text-[11px] text-gray-400">Výdejka vydá:</div>
+						{#each po.lines as l}
+							<div class={l.kind === 'swap' ? 'text-amber-300' : l.qty < l.orderedQty ? 'text-amber-200' : 'text-gray-200'}>
+								<span class="font-mono">{l.qty}{l.qty < l.orderedQty ? `/${l.orderedQty}` : ''} ks</span>
+								{l.code} – {l.name}{l.kind === 'swap' ? ` (záměna za ${l.originalCode})` : ''}
+							</div>
+						{/each}
+						{#each po.removed as r}<div class="text-red-400">Nevydá (vyřazeno): {r}</div>{/each}
+						{#each po.notPicked as r}<div class="text-red-400">Nevydá (nenapípáno): {r}</div>{/each}
+						{#each po.warnings as w}<div class="mt-0.5 font-bold text-amber-400">⚠ {w}</div>{/each}
+						<div class="mt-0.5 text-[11px] text-gray-500">Objednávka v Pohodě zůstane, jen se označí jako vyřízená.</div>
+						<button
+							class="btn mt-1.5 w-full py-2 text-xs font-black {armed === key + po.id ? 'bg-red-600' : 'bg-emerald-700'}"
+							disabled={!!running}
+							onclick={() => push('orders', [po.id], false, 'orders' + po.id)}
+						>
+							{running === 'orders' + po.id ? 'Vytvářím výdejku…' : armed === key + po.id ? 'Opravdu? Ťukni znovu' : 'Vytvořit výdejku v Pohodě'}
+						</button>
+					</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if data.pendingToPohoda.barcodes.length}
+			<div class="mt-2 text-xs font-black text-sky-300">EANy na skladové karty</div>
 			<div class="mt-1 flex max-h-48 flex-col gap-1.5 overflow-auto">
 				{#each data.pendingToPohoda.barcodes as b}
 					<div class="rounded-lg bg-gray-950 p-2 text-xs">
@@ -188,83 +264,77 @@
 						</div>
 					</div>
 				{/each}
+			</div>
+			<button
+				class="btn mt-1.5 w-full py-2 text-xs font-black {armed === 'eans' ? 'bg-red-600' : 'bg-sky-700'}"
+				disabled={!!running}
+				onclick={() => push('eans')}
+			>
+				{running === 'eans' ? 'Zapisuji…' : armed === 'eans' ? 'Opravdu? Ťukni znovu' : `Zapsat EANy do Pohody (${data.pendingToPohoda.barcodes.length})`}
+			</button>
+		{/if}
 
+		{#if data.pendingToPohoda.posSales.length}
+			<div class="mt-2 text-xs font-black text-rose-300">Neodeslané prodeje z pokladny</div>
+			<div class="mt-1 flex max-h-48 flex-col gap-1.5 overflow-auto">
 				{#each data.pendingToPohoda.posSales as s}
 					<div class="rounded-lg bg-gray-950 p-2 text-xs">
 						<div class="font-bold text-white">
-							Pokladna #{s.id} ({s.paymentMethod === 'cash' ? 'Hotově' : 'QR'}) – {Math.round(s.totalWithVat)} Kč
+							Pokladna #{s.id} ({s.paymentMethod === 'cash' ? 'Hotově' : 'QR'}{s.variableSymbol ? `, VS ${s.variableSymbol}` : ''}) – {Math.round(s.totalWithVat)} Kč
 						</div>
-						<div class="text-gray-400">
-							{s.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}
-						</div>
-					</div>
-				{/each}
-
-				{#each data.pendingToPohoda.prijemky ?? [] as pr}
-					<div class="rounded-lg bg-gray-950 p-2 text-xs">
-						<div class="font-bold text-amber-300">
-							Příjemka #{pr.id} – {pr.partnerName} ({pr.totalPcs} ks)
-						</div>
-						<div class="text-gray-400">
-							{pr.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}
-						</div>
-					</div>
-				{/each}
-
-				{#each data.pendingToPohoda.pickedOrders ?? [] as po}
-					<div class="rounded-lg bg-gray-950 p-2 text-xs">
-						<div class="font-bold text-emerald-300">
-							Vychystaná obj. {po.orderNumber} – {po.customerName} ({po.totalPcs} ks)
-						</div>
-						<div class="text-gray-400">
-							Změní poznámku na <span class="font-mono text-emerald-400">stav=Vyřizena</span> + vytvoří Výdejku
-						</div>
-						{#if po.swappedDesc?.length}
-							<div class="text-amber-300">🔄 Záměna: {po.swappedDesc.join(', ')}</div>
-						{/if}
-						{#if po.removedDesc?.length}
-							<div class="text-red-400">🗑 Vyřazeno: {po.removedDesc.join(', ')}</div>
-						{/if}
+						<div class="text-gray-400">{s.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}</div>
+						{#if s.orderNumber}<div class="text-gray-400">Objednávka {s.orderNumber} už je v Pohodě, chybí výdejka</div>{/if}
+						{#if s.lastError}<div class="text-red-400">Chyba: {s.lastError}</div>{/if}
 					</div>
 				{/each}
 			</div>
-
 			<button
-				class="btn mt-2 w-full bg-amber-500 py-2.5 text-sm font-black text-black"
+				class="btn mt-1.5 w-full py-2 text-xs font-black {armed === 'pos' ? 'bg-red-600' : 'bg-rose-700'}"
 				disabled={!!running}
-				onclick={pushToPohoda}
+				onclick={() => push('pos')}
 			>
-				[1] {running === 'push' ? 'Zapisuji do Pohody…' : `Zapsat frontu do Pohody (${totalPendingToPohoda})`}
+				{running === 'pos' ? 'Odesílám…' : armed === 'pos' ? 'Opravdu? Ťukni znovu' : `Odeslat prodeje (${data.pendingToPohoda.posSales.length})`}
 			</button>
-		{:else}
-			<div class="mt-1 text-xs text-gray-500">Fronta je prázdná – vše je v Pohodě.</div>
 		{/if}
 
-		{#if (lastPushChanges && lastPushChanges.length > 0) || (lastPosSynced && lastPosSynced.length > 0) || (lastPrijemkySynced && lastPrijemkySynced.length > 0) || (lastPickedSynced && lastPickedSynced.length > 0)}
-			<div class="mt-2 rounded-lg bg-emerald-950/80 p-2 text-xs text-emerald-300">
-				<div class="font-black">✔ Zapsáno do Pohody:</div>
-				{#each lastPushChanges ?? [] as c}
-					<div class="mt-0.5">
-						<b>{c.code}</b> – {c.name}<br />
-						Nové: <span class="font-mono font-bold">{c.newEan}</span>
-					</div>
-				{/each}
-				{#each lastPosSynced ?? [] as ps}
-					<div class="mt-0.5">
-						<b>Pokladna #{ps.id}</b> → Objednávka <b>{ps.orderNumber}</b> ({Math.round(ps.totalWithVat)} Kč)
-					</div>
-				{/each}
-				{#each lastPrijemkySynced ?? [] as pr}
-					<div class="mt-0.5">
-						<b>Příjemka ({pr.partnerName})</b> → Doklad <b>{pr.docNumber}</b> ({pr.totalPcs} ks)
-					</div>
-				{/each}
-				{#each lastPickedSynced ?? [] as po}
-					<div class="mt-0.5">
-						<b>Objednávka {po.orderNumber}</b> → <span class="font-mono">stav=Vyřizena</span> + Výdejka ID <b>{po.producedId || 'OK'}</b>
+		{#if data.pendingToPohoda.prijemky.length}
+			<div class="mt-2 text-xs font-black text-amber-300">Příjemky</div>
+			<div class="mt-1 flex flex-col gap-1.5">
+				{#each data.pendingToPohoda.prijemky as pr (pr.id)}
+					<div class="rounded-lg bg-gray-950 p-2 text-xs">
+						<div class="font-bold text-amber-300">Příjemka #{pr.id} – {pr.partnerName} ({pr.totalPcs} ks)</div>
+						<div class="text-gray-400">{pr.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}</div>
+						{#if pr.uncertain}
+							<div class="mt-0.5 font-bold text-amber-400">
+								⚠ Minulé odeslání skončilo bez odpovědi. Zkontroluj v Pohodě, jestli příjemka nevznikla.
+							</div>
+						{/if}
+						{#if pr.lastError}<div class="text-red-400">Chyba: {pr.lastError}</div>{/if}
+						<div class="mt-1.5 flex gap-1.5">
+							<button
+								class="btn flex-1 py-2 text-xs font-black {armed === 'pri' + pr.id ? 'bg-red-600' : 'bg-amber-600'}"
+								disabled={!!running}
+								onclick={() => push('prijemky', [pr.id], pr.uncertain, 'pri')}
+							>
+								{running === 'pri' ? 'Odesílám…' : armed === 'pri' + pr.id ? 'Opravdu? Ťukni znovu' : pr.uncertain ? 'Není v Pohodě – odeslat' : 'Vytvořit příjemku'}
+							</button>
+							{#if pr.uncertain}
+								<button
+									class="btn flex-1 py-2 text-xs font-black {armed === 'drop' + pr.id ? 'bg-red-600' : 'bg-gray-700'}"
+									disabled={!!running}
+									onclick={() => push('drop-prijemka', [pr.id], false, 'drop')}
+								>
+									{armed === 'drop' + pr.id ? 'Opravdu? Ťukni znovu' : 'Už je v Pohodě – odebrat'}
+								</button>
+							{/if}
+						</div>
 					</div>
 				{/each}
 			</div>
+		{/if}
+
+		{#if totalPendingToPohoda === 0}
+			<div class="mt-1 text-xs text-gray-500">Fronta je prázdná – vše je v Pohodě.</div>
 		{/if}
 	</div>
 

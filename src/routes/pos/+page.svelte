@@ -250,7 +250,119 @@
 		qtyModalCode = null;
 	}
 
-	async function finishSale() {
+	// QR payment (bank transfer matched on the Fio account by VS)
+	type QrPay = {
+		vs: string;
+		amount: number;
+		qrSvg: string;
+		status: 'waiting' | 'paid' | 'cancelled' | 'manual';
+		expired: boolean;
+		bankError: string | null;
+		checkedAt: string | null;
+	};
+	let qrPay = $state<QrPay | null>(null);
+	let qrStarting = $state(false);
+	let qrManualArmed = $state(false);
+	let qrCheckoutStarted = false;
+	let nowTick = $state(Date.now());
+	let manualArmTimer: ReturnType<typeof setTimeout>;
+
+	const qrIsPaid = $derived(qrPay?.status === 'paid' || qrPay?.status === 'manual');
+
+	async function startQr(amount: number) {
+		if (qrStarting) return;
+		qrStarting = true;
+		try {
+			const r = await (
+				await fetch('/api/pos/qr', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ amount })
+				})
+			).json();
+			if (!r.ok) {
+				error('QR platba: ' + (r.error || 'chyba'));
+				return;
+			}
+			qrCheckoutStarted = false;
+			qrManualArmed = false;
+			qrPay = { vs: r.vs, amount: r.amount, qrSvg: r.qrSvg, status: 'waiting', expired: false, bankError: null, checkedAt: null };
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			qrStarting = false;
+		}
+	}
+
+	async function pollQr() {
+		const p = qrPay;
+		if (!p || p.status !== 'waiting') return;
+		try {
+			const r = await (await fetch(`/api/pos/qr/${p.vs}`)).json();
+			if (!r.ok || qrPay?.vs !== p.vs || qrPay.status !== 'waiting') return;
+			qrPay.status = r.status;
+			qrPay.expired = r.expired;
+			qrPay.bankError = r.bankError;
+			qrPay.checkedAt = r.checkedAt;
+			if (r.status === 'paid') onQrPaid();
+		} catch {}
+	}
+
+	function onQrPaid() {
+		if (!qrPay || qrCheckoutStarted) return;
+		qrCheckoutStarted = true;
+		ok();
+		finishSale(qrPay.vs);
+	}
+
+	async function qrAction(action: 'cancel' | 'manual') {
+		const p = qrPay;
+		if (!p) return;
+		try {
+			const r = await (
+				await fetch(`/api/pos/qr/${p.vs}`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action })
+				})
+			).json();
+			if (!r.ok) {
+				error(r.error || 'Chyba');
+				return;
+			}
+			if (action === 'cancel' && r.status === 'cancelled') qrPay = null;
+			else if (qrPay?.vs === p.vs) {
+				qrPay.status = r.status;
+				if (qrIsPaid) onQrPaid();
+			}
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		}
+	}
+
+	function manualConfirmTap() {
+		if (!qrManualArmed) {
+			qrManualArmed = true;
+			clearTimeout(manualArmTimer);
+			manualArmTimer = setTimeout(() => (qrManualArmed = false), 4000);
+			return;
+		}
+		qrManualArmed = false;
+		qrAction('manual');
+	}
+
+	// Poll every 5 s while waiting (the server asks Fio at most every 31 s)
+	$effect(() => {
+		if (qrPay?.status !== 'waiting') return;
+		const poll = setInterval(pollQr, 5000);
+		const tick = setInterval(() => (nowTick = Date.now()), 1000);
+		return () => {
+			clearInterval(poll);
+			clearInterval(tick);
+		};
+	});
+
+	async function finishSale(variableSymbol?: string) {
 		if (submittingOrder || cart.length === 0) return;
 		submittingOrder = true;
 		try {
@@ -259,6 +371,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					paymentMethod: payModal === 'qr' ? 'qr' : 'cash',
+					...(variableSymbol ? { variableSymbol } : {}),
 					tier,
 					items: cart.map((i) => ({
 						code: i.code,
@@ -282,6 +395,7 @@
 			tier = 'moc';
 			payModal = '';
 			cashGiven = null;
+			qrPay = null;
 			ok();
 		} catch (e) {
 			error('Chyba spojení s Pohodou: ' + (e as Error).message);
@@ -686,7 +800,7 @@
 			</div>
 		</div>
 
-		<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={finishSale}>
+		<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={() => finishSale()}>
 			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Zaplaceno (Zapsat do Pohody)'}
 		</button>
 	</div>
@@ -723,11 +837,80 @@
 			</div>
 		</div>
 
-		<button class="btn bg-blue-600 py-3 text-base font-black" disabled={submittingOrder} onclick={finishSale}>
-			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Zaplaceno (Zapsat do Pohody)'}
+		<button class="btn bg-blue-600 py-3 text-base font-black" disabled={qrStarting} onclick={() => startQr(toPay)}>
+			{qrStarting ? 'Připravuji QR…' : 'Zobrazit QR k platbě'}
 		</button>
 	</div>
 {/if}
+
+<!-- QR code overlay: waits for the bank transfer -->
+{#if qrPay}
+	{@const ago = qrPay.checkedAt ? Math.max(0, Math.round((nowTick - new Date(qrPay.checkedAt).getTime()) / 1000)) : null}
+	<div class="fixed inset-0 z-50 flex flex-col gap-2 overflow-auto bg-white p-2.5 text-black">
+		{#if qrIsPaid}
+			<div class="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-emerald-600 p-4 text-center text-white">
+				<div class="text-6xl">✔</div>
+				<div class="text-3xl font-black">Zaplaceno</div>
+				<div class="text-lg font-bold">{fmt(qrPay.amount)} Kč · VS {qrPay.vs}</div>
+				{#if qrPay.status === 'manual'}<div class="text-xs">potvrzeno ručně</div>{/if}
+				{#if submittingOrder}
+					<div class="text-sm font-bold">Zapisuji do Pohody…</div>
+				{:else}
+					<button class="btn w-full bg-white text-emerald-700" onclick={() => finishSale(qrPay?.vs)}>Zapsat prodej znovu</button>
+				{/if}
+			</div>
+		{:else}
+			<div class="qr mx-auto aspect-square w-full max-w-[min(100%,60dvh)]">{@html qrPay.qrSvg}</div>
+			<div class="text-center">
+				<div class="text-4xl font-black tabular-nums">{fmt(qrPay.amount)} Kč</div>
+				<div class="font-mono text-lg font-bold">VS {qrPay.vs}</div>
+			</div>
+			{#if qrPay.expired}
+				<div class="rounded-lg bg-amber-100 p-2 text-center text-sm font-bold text-amber-900">
+					Kontrola banky ukončena (20 min). Potvrď platbu ručně, nebo zruš.
+				</div>
+			{:else}
+				<div class="flex items-center justify-center gap-2 text-lg font-black">
+					<span class="spinner"></span> Čekám na platbu…
+				</div>
+				<div class="text-center text-[11px] text-gray-600">
+					Potvrzení z banky může trvat až ~1 min.
+					{#if ago !== null}Banka zkontrolována před {ago} s.{/if}
+					{#if qrPay.bankError}<span class="text-red-700">{qrPay.bankError}</span>{/if}
+				</div>
+			{/if}
+			<div class="mt-auto flex flex-col gap-1.5">
+				<button
+					class="btn py-3 text-base font-black text-white {qrManualArmed ? 'bg-amber-600' : 'bg-gray-700'}"
+					onclick={manualConfirmTap}
+				>
+					{qrManualArmed ? 'Opravdu zaplaceno? Klepni znovu' : 'Zaplaceno – potvrdit ručně'}
+				</button>
+				<button class="btn bg-red-700 py-2.5 text-white" onclick={() => qrAction('cancel')}>Zrušit</button>
+			</div>
+		{/if}
+	</div>
+{/if}
+
+<style>
+	.qr :global(svg) {
+		width: 100%;
+		height: 100%;
+	}
+	.spinner {
+		width: 1.1rem;
+		height: 1.1rem;
+		border: 3px solid #d1d5db;
+		border-top-color: #111;
+		border-radius: 9999px;
+		animation: spin 0.8s linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+</style>
 
 {#if learningBarcode}
 	<LearnModal

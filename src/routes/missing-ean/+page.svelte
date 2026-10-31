@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
+	import EanCheckMenu from '$lib/components/EanCheckMenu.svelte';
 
 	let { data } = $props();
 	type P = (typeof data.products)[number];
@@ -79,6 +80,7 @@
 			<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-300">
 				{list.length} · skladem {inStock}
 			</span>
+			<EanCheckMenu current="/missing-ean" />
 		</div>
 		<div class="flex gap-1.5">
 			<input

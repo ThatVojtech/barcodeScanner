@@ -9,7 +9,7 @@ export const ADMIN_COOKIE = 'wms_admin';
 /** Safety net: a session unused this long expires (the PDA itself locks on screen-off) */
 const SESSION_IDLE_HOURS = 12;
 
-export type Operator = { id: number; name: string; code: string };
+export type Operator = { id: number; name: string; code: string; canBank: boolean };
 
 function pinMatches(pin: string, stored: string) {
 	const [salt, hash] = stored.split(':');
@@ -57,7 +57,7 @@ export async function loginWithPin(pin: string) {
 	const op = await findOperatorByPin(pin);
 	if (!op) return null;
 	const token = await createSession(op.id, false);
-	return { token, operator: { id: op.id, name: op.name, code: op.code } as Operator };
+	return { token, operator: { id: op.id, name: op.name, code: op.code, canBank: op.canBank } as Operator };
 }
 
 export function adminPasswordMatches(password: string) {
@@ -94,7 +94,7 @@ export async function getSession(token: string | undefined) {
 	}
 	return {
 		isAdmin: row.s.isAdmin,
-		operator: row.op ? ({ id: row.op.id, name: row.op.name, code: row.op.code } as Operator) : null
+		operator: row.op ? ({ id: row.op.id, name: row.op.name, code: row.op.code, canBank: row.op.canBank } as Operator) : null
 	};
 }
 

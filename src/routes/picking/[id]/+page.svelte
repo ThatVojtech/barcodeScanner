@@ -188,7 +188,7 @@
 	}
 
 	async function complete() {
-		if (!confirm('Potvrdit vychystání a odeslat do Pohody?')) return;
+		if (!confirm('Dokončit vychystání? Objednávka půjde do fronty a výdejka se vytvoří ze Synchronizace.')) return;
 		busy = true;
 		const r = await (await fetch(`/api/picking/${order.id}/complete`, { method: 'POST' })).json();
 		busy = false;

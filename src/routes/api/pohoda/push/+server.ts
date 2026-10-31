@@ -4,6 +4,7 @@ import {
 	pushBarcodesToPohoda,
 	pushQueuedPosSalesToPohoda,
 	pushQueuedPrijemkyToPohoda,
+	dropQueuedPrijemka,
 	completeOrderInPohoda
 } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
@@ -16,39 +17,54 @@ export const GET = async () => {
 	}
 };
 
+/**
+ * Sends ONE kind of queued change, optionally only the given ids:
+ * { kind: 'eans' | 'pos' | 'prijemky' | 'orders', ids?: number[], force?: boolean }
+ * { kind: 'drop-prijemka', ids } removes waiting příjemky.
+ */
 export const POST = async ({ request, locals }) => {
 	const t = Date.now();
-	const done: Record<string, unknown> = {};
+	const body = await request.json().catch(() => ({}));
+	const kind = String(body?.kind ?? '');
+	const ids: number[] | undefined = Array.isArray(body?.ids) ? body.ids.map(Number) : undefined;
 	try {
-		const body = await request.json().catch(() => ({}));
-		const ids = Array.isArray(body?.ids) ? body.ids.map(Number) : undefined;
-		const bcRes = await pushBarcodesToPohoda(ids);
-		done.eans = bcRes.updated;
-		const posRes = await pushQueuedPosSalesToPohoda();
-		done.pos = posRes.map((p) => p.orderNumber);
-		const priRes = await pushQueuedPrijemkyToPohoda();
-		done.prijemky = priRes.map((p) => p.docNumber);
-
-		const pending = await getPendingChangesForPohoda();
-		const pickedSynced: { orderNumber: string; producedId: string }[] = [];
-		for (const o of pending.pickedOrders) {
-			// Signature = whoever picked the order; falls back to the person pushing the queue
-			const r = await completeOrderInPohoda(o.id, locals.operator?.code);
-			pickedSynced.push({ orderNumber: o.orderNumber, producedId: r.producedId });
+		if (kind === 'eans') {
+			const r = await pushBarcodesToPohoda(ids);
+			await logActivity(locals.operator, 'pohoda_push', null, { eans: r.updated });
+			return json({ ok: true, kind, changes: r.changes, ms: Date.now() - t });
 		}
-		done.orders = pickedSynced.map((o) => o.orderNumber);
-		await logActivity(locals.operator, 'pohoda_push', null, done);
-
-		return json({
-			ok: true,
-			...bcRes,
-			posSynced: posRes,
-			prijemkySynced: priRes,
-			pickedSynced,
-			ms: Date.now() - t
-		});
+		if (kind === 'pos') {
+			const r = await pushQueuedPosSalesToPohoda(ids);
+			await logActivity(locals.operator, 'pohoda_push', null, { pos: r.map((x) => x.orderNumber || `#${x.id}`) });
+			return json({ ok: true, kind, results: r, ms: Date.now() - t });
+		}
+		if (kind === 'prijemky') {
+			const r = await pushQueuedPrijemkyToPohoda(ids, Boolean(body?.force));
+			await logActivity(locals.operator, 'pohoda_push', null, { prijemky: r.map((x) => x.docNumber || `#${x.id}`) });
+			return json({ ok: true, kind, results: r, ms: Date.now() - t });
+		}
+		if (kind === 'drop-prijemka' && ids?.length) {
+			for (const id of ids) await dropQueuedPrijemka(id);
+			await logActivity(locals.operator, 'pohoda_push', null, { droppedPrijemky: ids });
+			return json({ ok: true, kind });
+		}
+		if (kind === 'orders' && ids?.length) {
+			const results: { id: number; ok: boolean; vydejka?: string; warnings?: string[]; error?: string }[] = [];
+			for (const id of ids) {
+				try {
+					// Signature = whoever picked the order; falls back to the person sending it
+					const r = await completeOrderInPohoda(id, locals.operator?.code);
+					results.push({ id, ok: true, vydejka: r.producedNumber || r.producedId, warnings: r.warnings });
+				} catch (e) {
+					results.push({ id, ok: false, error: (e as Error).message });
+				}
+			}
+			await logActivity(locals.operator, 'pohoda_push', null, { orders: results });
+			return json({ ok: true, kind, results, ms: Date.now() - t });
+		}
+		return json({ ok: false, error: 'Neznámý typ odeslání' }, { status: 400 });
 	} catch (e) {
-		await logActivity(locals.operator, 'pohoda_push', null, { ...done, error: (e as Error).message });
+		await logActivity(locals.operator, 'pohoda_push', null, { kind, error: (e as Error).message });
 		return json({ ok: false, error: (e as Error).message }, { status: 502 });
 	}
 };

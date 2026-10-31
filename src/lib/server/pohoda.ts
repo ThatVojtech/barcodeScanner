@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Stormware Pohoda mServer XML client.
  * Pohoda requires Windows-1250 for both request and response -> iconv-lite.
  */
@@ -272,10 +272,14 @@ export async function getPendingChangesForPohoda() {
 		with: { barcodes: true }
 	});
 
+	// Orders the picker confirmed with "Dokončit" (partly picked ones included)
 	const pickedOrders = await db.query.orders.findMany({
-		where: eq(orders.status, 'PICKED'),
-		with: { items: { with: { product: true, originalProduct: true } } }
+		where: and(sql`${orders.completedAt} IS NOT NULL`, sql`${orders.status} <> 'SYNCED_TO_POHODA'`),
+		with: { items: { with: { product: true, originalProduct: true } } },
+		orderBy: orders.completedAt
 	});
+	const plans = new Map<number, Awaited<ReturnType<typeof planVydejka>>>();
+	for (const o of pickedOrders) plans.set(o.id, await planVydejka(o.id));
 
 	const queuedSales = await db
 		.select()
@@ -332,20 +336,25 @@ export async function getPendingChangesForPohoda() {
 				operatorCode: s.operatorCode,
 				totalWithVat: s.totalWithVat,
 				createdAt: s.createdAt,
+				orderNumber: s.pohodaOrderNumber,
+				variableSymbol: s.variableSymbol,
+				lastError: s.lastError,
 				items
 			};
 		}),
 		pickedOrders: pickedOrders.map((o) => {
-			const activeItems = o.items.filter((i) => !i.removed);
-			const removedItems = o.items.filter((i) => i.removed);
-			const swappedItems = activeItems.filter((i) => i.originalProduct != null);
+			const plan = plans.get(o.id)!;
 			return {
 				id: o.id,
 				orderNumber: o.orderNumber,
 				customerName: o.customerName,
-				totalPcs: activeItems.reduce((s, i) => s + i.pickedQty, 0),
-				removedDesc: removedItems.map((i) => (i.originalProduct ?? i.product).code),
-				swappedDesc: swappedItems.map((i) => `${i.originalProduct!.code} → ${i.product.code}`)
+				pickedBy: o.pickedBy,
+				totalPcs: plan.lines.reduce((s, l) => s + l.qty, 0),
+				lines: plan.lines.map((l) => ({ kind: l.kind, code: l.code, name: l.name, qty: l.qty, orderedQty: l.orderedQty, originalCode: l.originalCode ?? null })),
+				removed: plan.removed,
+				notPicked: plan.notPicked,
+				warnings: plan.warnings,
+				lastError: o.pohodaNote && !o.pohodaNote.startsWith('Výdejka') ? o.pohodaNote : null
 			};
 		}),
 		prijemky: queuedPrijemky.map((p) => {
@@ -360,6 +369,8 @@ export async function getPendingChangesForPohoda() {
 				operatorCode: p.operatorCode,
 				totalPcs: p.totalPcs,
 				createdAt: p.createdAt,
+				uncertain: p.uncertain,
+				lastError: p.lastError,
 				items
 			};
 		})
@@ -478,8 +489,11 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		skippedExecuted: 0,
 		skippedLocked: 0,
 		unknownItems: [] as string[],
-		importedOrders: [] as { orderNumber: string; customerName: string; pcs: number }[]
+		importedOrders: [] as { orderNumber: string; customerName: string; pcs: number }[],
+		closedInPohoda: 0,
+		closedWhilePicking: 0
 	};
+	const openIds = new Set<number>();
 	for (const o of list) {
 		const h = o.orderHeader;
 		if (!h) continue;
@@ -493,7 +507,11 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 			continue;
 		}
 		const number = str(h.number?.numberRequested ?? h.number);
-		const items: { productId: number; requestedQty: number }[] = [];
+		const pohodaOrderId = parseInt(str(h.id));
+		// POS sales are created by this app and get their výdejka right away – never pick them
+		if (/^POS Chainway/.test(intNote) || str(h.extId?.ids).startsWith('WMS-POS-')) continue;
+		openIds.add(pohodaOrderId);
+		const items: { productId: number; requestedQty: number; pohodaItemId: number | null }[] = [];
 		for (const it of o.orderDetail?.orderItem ?? []) {
 			const si = it.stockItem?.stockItem;
 			if (!si) continue; // text-only line
@@ -504,13 +522,13 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 				stats.unknownItems.push(`${number}: ${str(si.ids) || str(it.text)}`);
 				continue;
 			}
-			items.push({ productId: pid, requestedQty: qty });
+			const itemId = parseInt(str(it.id));
+			items.push({ productId: pid, requestedQty: qty, pohodaItemId: Number.isFinite(itemId) ? itemId : null });
 		}
 		if (!items.length) {
 			stats.skippedExecuted++;
 			continue;
 		}
-		const pohodaOrderId = parseInt(str(h.id));
 		const existing = await db.query.orders.findFirst({ where: eq(orders.pohodaOrderId, pohodaOrderId) });
 		if (existing && existing.status !== 'PENDING') {
 			stats.skippedLocked++;
@@ -571,199 +589,229 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 			});
 		}
 	}
+
+	// Orders that are no longer open in Pohoda (finished or deleted there):
+	// untouched ones disappear from the scanner, started ones get a warning.
+	const local = await db
+		.select({ id: orders.id, pohodaOrderId: orders.pohodaOrderId, status: orders.status })
+		.from(orders)
+		.where(sql`${orders.status} <> 'SYNCED_TO_POHODA'`);
+	for (const lo of local) {
+		if (openIds.has(lo.pohodaOrderId)) continue;
+		if (lo.status === 'PENDING') {
+			await db.delete(orders).where(eq(orders.id, lo.id));
+			stats.closedInPohoda++;
+		} else {
+			await db
+				.update(orders)
+				.set({ pohodaNote: '⚠ V Pohodě už není otevřená (vyřízená nebo smazaná) – výdejka se nevytvoří.' })
+				.where(eq(orders.id, lo.id));
+			stats.closedWhilePicking++;
+		}
+	}
 	return stats;
 }
 
-/** Updates the order in Pohoda (intNote stav=Vyřizena + removed/swapped items) and creates a výdejka */
-/** @param fallbackCode operator code used when the order has no stored picker (pickedBy) */
-export async function completeOrderInPohoda(orderId: number, fallbackCode?: string | null) {
+/* ------------------------------------------------------------------ */
+/*  Documents created by the WMS: výdejka for picked orders, POS sale, */
+/*  příjemka. Every send checks first whether the document already     */
+/*  exists, so a lost answer from Pohoda never creates a duplicate.    */
+/* ------------------------------------------------------------------ */
+
+const extIdXml = (prefix: string, ids: string) =>
+	`<${prefix}:extId><typ:ids>${esc(ids)}</typ:ids><typ:exSystemName>WMS</typ:exSystemName></${prefix}:extId>`;
+
+/** True when the error came before/without an answer from Pohoda (the document may or may not exist) */
+const isNoAnswer = (e: unknown) => {
+	const m = String((e as Error)?.message ?? e);
+	return !/^Pohoda:|^mServer HTTP|odmítla/.test(m);
+};
+
+async function fetchPohodaOrderRaw(pohodaOrderId: number) {
+	const { raw } = await pohodaRequest(
+		envelope(
+			`getord-${pohodaOrderId}`,
+			`<lst:listOrderRequest version="2.0" orderVersion="2.0" orderType="receivedOrder"><lst:requestOrder><ftr:filter><ftr:id>${pohodaOrderId}</ftr:id></ftr:filter></lst:requestOrder></lst:listOrderRequest>`
+		)
+	);
+	const m = raw.match(/<lst:order version="2\.0">([\s\S]*?)<\/lst:order>/);
+	return m ? m[1] : null;
+}
+
+/** Finds a document this app created earlier by its external id (null = not in Pohoda) */
+async function findByExtId(kind: 'order' | 'vydejka', ids: string) {
+	const filter = `<ftr:filter><ftr:extId><typ:ids>${esc(ids)}</typ:ids><typ:exSystemName>WMS</typ:exSystemName></ftr:extId></ftr:filter>`;
+	const req =
+		kind === 'order'
+			? `<lst:listOrderRequest version="2.0" orderVersion="2.0" orderType="receivedOrder"><lst:requestOrder>${filter}</lst:requestOrder></lst:listOrderRequest>`
+			: `<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka>${filter}</lst:requestVydejka></lst:listVydejkaRequest>`;
+	const { raw } = await pohodaRequest(envelope(`find-${kind}`, req));
+	const tag = kind === 'order' ? 'ord' : 'vyd';
+	const head = raw.match(new RegExp(`<${tag}:${kind === 'order' ? 'orderHeader' : 'vydejkaHeader'}>([\\s\\S]*?)</${tag}:${kind === 'order' ? 'orderHeader' : 'vydejkaHeader'}>`));
+	if (!head) return null;
+	const id = head[1].match(new RegExp(`<${tag}:id>(\\d+)</${tag}:id>`))?.[1];
+	const number = head[1].match(/<typ:numberRequested[^>]*>([^<]+)<\/typ:numberRequested>/)?.[1] ?? '';
+	return id ? { id: Number(id), number, raw } : null;
+}
+
+/** Reads back a výdejka: total quantity per stock code */
+async function vydejkaQuantities(vydejkaId: number) {
+	const { raw } = await pohodaRequest(
+		envelope(
+			`getvyd-${vydejkaId}`,
+			`<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka><ftr:filter><ftr:id>${vydejkaId}</ftr:id></ftr:filter></lst:requestVydejka></lst:listVydejkaRequest>`
+		)
+	);
+	const qty = new Map<string, number>();
+	for (const m of raw.matchAll(/<vyd:vydejkaItem>([\s\S]*?)<\/vyd:vydejkaItem>/g)) {
+		const code = m[1].match(/<vyd:code>([^<]+)<\/vyd:code>/)?.[1]?.trim();
+		const q = parseFloat(m[1].match(/<vyd:quantity>([^<]+)<\/vyd:quantity>/)?.[1] ?? '0');
+		if (code) qty.set(code, (qty.get(code) ?? 0) + q);
+	}
+	const number = raw.match(/<vyd:vydejkaHeader>[\s\S]*?<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
+	return { qty, number };
+}
+
+export type VydejkaPlanLine = {
+	kind: 'link' | 'swap';
+	code: string;
+	name: string;
+	qty: number;
+	orderedQty: number;
+	pohodaItemId: number | null;
+	originalCode?: string;
+};
+
+/** What the výdejka for a picked order will contain (local data only – used for the preview, too) */
+export async function planVydejka(orderId: number) {
 	const order = await db.query.orders.findFirst({
 		where: eq(orders.id, orderId),
 		with: { items: { with: { product: true, originalProduct: true }, orderBy: orderItems.id } }
 	});
 	if (!order) throw new Error('Objednávka nenalezena');
-	if (order.status === 'SYNCED_TO_POHODA') throw new Error('Již odesláno do Pohody');
-
-	const prevNote = (order.intNote || '').trim();
-	let updatedNote = /stav\s*=/i.test(prevNote)
-		? prevNote.replace(/stav\s*=\s*[^|]+/i, (m) => (m.endsWith(' ') ? 'stav=Vyřizena ' : 'stav=Vyřizena'))
-		: prevNote
-			? `${prevNote} | stav=Vyřizena`
-			: 'stav=Vyřizena';
-
-	const mods: string[] = [];
+	const lines: VydejkaPlanLine[] = [];
+	const removed: string[] = [];
+	const notPicked: string[] = [];
 	for (const it of order.items) {
 		if (it.removed) {
-			mods.push(`vyřazeno ${(it.originalProduct ?? it.product).code}`);
-		} else if (it.originalProduct) {
-			mods.push(`záměna ${it.originalProduct.code}->${it.product.code}`);
+			removed.push(`${(it.originalProduct ?? it.product).code} (${it.requestedQty} ks)`);
+			continue;
 		}
+		if (it.pickedQty <= 0) {
+			notPicked.push(`${it.product.code} (${it.requestedQty} ks)`);
+			continue;
+		}
+		lines.push({
+			kind: it.originalProduct ? 'swap' : 'link',
+			code: it.product.code,
+			name: it.product.name,
+			qty: it.pickedQty,
+			orderedQty: it.requestedQty,
+			pohodaItemId: it.pohodaItemId,
+			originalCode: it.originalProduct?.code
+		});
 	}
-	// Signature of the picker; existing parts like "stav=" / "platba=" stay untouched
+	const warnings: string[] = [];
+	if (!lines.some((l) => l.kind === 'link'))
+		warnings.push('Žádná položka se nepřevádí přímo z objednávky – objednávku bude potřeba v Pohodě označit jako vyřízenou ručně.');
+	if (lines.some((l) => l.kind === 'link' && !l.pohodaItemId))
+		warnings.push('Objednávka je stažená starší verzí – stáhni objednávky znovu.');
+	if (order.pohodaNote?.startsWith('⚠')) warnings.push(order.pohodaNote);
+	return { order, lines, removed, notPicked, warnings };
+}
+
+/**
+ * Finishes a picked order in Pohoda WITHOUT changing the order itself:
+ * creates one výdejka that takes exactly the picked quantities from the order lines
+ * (Pohoda then marks the order as Vyřízeno); swapped products are added as normal stock lines.
+ */
+export async function completeOrderInPohoda(orderId: number, fallbackCode?: string | null) {
+	const { order, lines, removed, notPicked } = await planVydejka(orderId);
+	if (order.status === 'SYNCED_TO_POHODA') throw new Error('Již odesláno do Pohody');
+	if (lines.some((l) => l.kind === 'link' && !l.pohodaItemId))
+		throw new Error('Objednávka je stažená starší verzí – stáhni objednávky znovu a dokonči ji znovu.');
+
+	const extId = `WMS-ORD-${order.pohodaOrderId}`;
+	const markDone = async (note: string) =>
+		db.update(orders).set({ status: 'SYNCED_TO_POHODA', pohodaNote: note }).where(eq(orders.id, orderId));
+
+	// 1) Výdejka already made by us earlier (lost answer)? Then just finish locally.
+	const existing = await findByExtId('vydejka', extId);
+	if (existing) {
+		await markDone(`Výdejka ${existing.number || existing.id} (už existovala)`);
+		return { producedId: String(existing.id), producedNumber: existing.number, warnings: [] as string[] };
+	}
+
+	// 2) The order must still be open in Pohoda
+	const inner = await fetchPohodaOrderRaw(order.pohodaOrderId);
+	if (!inner) throw new Error(`Objednávka ${order.orderNumber} v Pohodě neexistuje (smazaná?)`);
+	if (/<ord:isExecuted>true<\/ord:isExecuted>/.test(inner))
+		throw new Error(`Objednávka ${order.orderNumber} je v Pohodě už vyřízená – výdejku nevytvářím.`);
+	const pohodaItems = new Map<number, string>();
+	for (const m of inner.matchAll(/<ord:orderItem>([\s\S]*?)<\/ord:orderItem>/g)) {
+		const id = m[1].match(/<ord:id>(\d+)<\/ord:id>/)?.[1];
+		if (id) pohodaItems.set(Number(id), m[1]);
+	}
+	for (const l of lines) {
+		if (l.kind === 'link' && !pohodaItems.has(l.pohodaItemId!))
+			throw new Error(`Položka ${l.code} už v objednávce v Pohodě není – objednávka se mezitím změnila, stáhni ji znovu.`);
+	}
+
+	// Header: same partner and customer order number as the order, so the invoice made from the výdejka pairs with it
+	const partnerXml = inner.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
+	const numberOrder = inner.match(/<ord:numberOrder>([^<]*)<\/ord:numberOrder>/)?.[1] ?? '';
 	const picker = order.pickedBy || fallbackCode || null;
-	if (!updatedNote.includes('WMS:')) {
-		updatedNote += ` | WMS: ${[`vychystal=${signature(picker)}`, ...mods].join(', ')}`;
-	}
+	const mods = [
+		...lines.filter((l) => l.kind === 'swap').map((l) => `záměna ${l.originalCode}->${l.code}`),
+		...removed.map((r) => `vyřazeno ${r}`),
+		...notPicked.map((r) => `nevychystáno ${r}`),
+		...lines.filter((l) => l.qty < l.orderedQty).map((l) => `${l.code} jen ${l.qty}/${l.orderedQty} ks`)
+	];
+	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''}`;
 
-	let newPohodaOrderId = order.pohodaOrderId;
-
-	// Step 1: Update the order in Pohoda BEFORE creating vydejka (Pohoda order.xsd requires delete+add)
-	try {
-		const getOrdXml = envelope(
-			`getord-${order.id}`,
-			`<lst:listOrderRequest version="2.0" orderVersion="2.0" orderType="receivedOrder">
-				<lst:requestOrder>
-					<ftr:filter>
-						<ftr:id>${order.pohodaOrderId}</ftr:id>
-					</ftr:filter>
-				</lst:requestOrder>
-			</lst:listOrderRequest>`
-		);
-		const { raw } = await pohodaRequest(getOrdXml);
-		const lstOrderMatch = raw.match(/<lst:order version="2\.0">([\s\S]*?)<\/lst:order>/);
-		if (lstOrderMatch && !/<ord:linkedDocuments>/.test(lstOrderMatch[1])) {
-			let inner = lstOrderMatch[1];
-
-			// Strip export-only tags so inner becomes valid ord:order import XML
-			inner = inner
-				.replace(/<ord:id>\d+<\/ord:id>/g, '')
-				.replace(/<ord:myIdentity>[\s\S]*?<\/ord:myIdentity>/g, '')
-				.replace(/<ord:isDelivered>[\s\S]*?<\/ord:isDelivered>/g, '')
-				.replace(/<ord:permanentDocument>[\s\S]*?<\/ord:permanentDocument>/g, '')
-				.replace(/<ord:lock1>[\s\S]*?<\/ord:lock1>/g, '')
-				.replace(/<ord:lock2>[\s\S]*?<\/ord:lock2>/g, '')
-				.replace(/<ord:markRecord>[\s\S]*?<\/ord:markRecord>/g, '')
-				.replace(/<ord:delivered>[^<]*<\/ord:delivered>/g, '')
-				.replace(/<ord:rateVAT[^>]*>/g, '<ord:rateVAT>')
-				.replace(/<ord:orderSummary>[\s\S]*?<\/ord:orderSummary>/g, '')
-				.replace(/<ord:linkedDocuments>[\s\S]*?<\/ord:linkedDocuments>/g, '')
-				.replace(
-					/<typ:stockItem>[\s\S]*?<typ:ids>([^<]+)<\/typ:ids>[\s\S]*?<\/typ:stockItem>/g,
-					'<typ:stockItem><typ:ids>$1</typ:ids></typ:stockItem>'
-				)
-				.replace(/<ord:isExecuted>false<\/ord:isExecuted>/, '<ord:isExecuted>true</ord:isExecuted>');
-
-			if (/<ord:intNote>[\s\S]*?<\/ord:intNote>/.test(inner)) {
-				inner = inner.replace(
-					/<ord:intNote>[\s\S]*?<\/ord:intNote>/,
-					`<ord:intNote>${esc(updatedNote)}</ord:intNote>`
-				);
-			} else {
-				inner = inner.replace(
-					/<\/ord:orderHeader>/,
-					`<ord:intNote>${esc(updatedNote)}</ord:intNote></ord:orderHeader>`
-				);
+	const itemsXml = lines
+		.map((l) => {
+			if (l.kind === 'link') {
+				return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${l.pohodaItemId}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${l.qty}</vyd:quantity></vyd:vydejkaItem>`;
 			}
-
-			// Apply removed or swapped items inside <ord:orderDetail>
-			const modQueue = order.items
-				.filter((i) => i.removed || i.originalProduct != null)
-				.map((i) => ({
-					origCode: (i.originalProduct ?? i.product).code,
-					removed: i.removed,
-					newCode: i.product.code,
-					newName: i.product.name,
-					used: false
-				}));
-
-			if (modQueue.length > 0) {
-				inner = inner.replace(/<ord:orderItem>([\s\S]*?)<\/ord:orderItem>/g, (fullItem, itemInner) => {
-					const codeMatch =
-						itemInner.match(/<ord:code>([^<]+)<\/ord:code>/) ??
-						itemInner.match(/<typ:ids>([^<]+)<\/typ:ids>/);
-					const itemCode = codeMatch?.[1]?.trim();
-					if (!itemCode) return fullItem;
-					const mod = modQueue.find((m) => !m.used && m.origCode === itemCode);
-					if (!mod) return fullItem;
-					mod.used = true;
-					if (mod.removed) {
-						return ''; // Delete item from Pohoda order
-					}
-					let updatedItem = itemInner
-						.replace(/<ord:text>[\s\S]*?<\/ord:text>/, `<ord:text>${esc(mod.newName)}</ord:text>`)
-						.replace(/<ord:code>[\s\S]*?<\/ord:code>/, `<ord:code>${esc(mod.newCode)}</ord:code>`)
-						.replace(
-							/<typ:stockItem><typ:ids>[^<]+<\/typ:ids><\/typ:stockItem>/,
-							`<typ:stockItem><typ:ids>${esc(mod.newCode)}</typ:ids></typ:stockItem>`
-						);
-					if (/<ord:note>[\s\S]*?<\/ord:note>/.test(updatedItem)) {
-						updatedItem = updatedItem.replace(
-							/<ord:note>[\s\S]*?<\/ord:note>/,
-							`<ord:note>${esc(`Zaměněno za ${mod.origCode}`)}</ord:note>`
-						);
-					}
-					return `<ord:orderItem>${updatedItem}</ord:orderItem>`;
-				});
-			}
-
-			const ns = Object.entries(NS)
-				.map(([k, v]) => `xmlns:${k}="${v}"`)
-				.join(' ');
-			const replaceOrdXml = `<?xml version="1.0" encoding="Windows-1250"?>
-<dat:dataPack version="2.0" id="ordupd-${order.id}" ico="${esc(env.POHODA_ICO ?? '')}" application="WMS" note="WMS order update" ${ns}>
-	<dat:dataPackItem version="2.0" id="orddel-${order.id}">
-		<ord:order version="2.0">
-			<ord:actionType>
-				<ord:delete>
-					<ftr:filter agenda="prijate_objednavky">
-						<ftr:id>${order.pohodaOrderId}</ftr:id>
-					</ftr:filter>
-				</ord:delete>
-			</ord:actionType>
-		</ord:order>
-	</dat:dataPackItem>
-	<dat:dataPackItem version="2.0" id="ordadd-${order.id}">
-		<ord:order version="2.0">${inner}</ord:order>
-	</dat:dataPackItem>
-</dat:dataPack>`;
-			const { pack } = await pohodaRequest(replaceOrdXml);
-			const addResp = (pack?.responsePackItem ?? []).find((ri: any) => ri['@_id'] === `ordadd-${order.id}`);
-			const newId = parseInt(str(addResp?.orderResponse?.producedDetails?.id));
-			if (Number.isFinite(newId) && newId > 0) {
-				newPohodaOrderId = newId;
-			}
-		}
-	} catch (e) {
-		console.warn('Pohoda order header/items update warning:', e);
-	}
-
-	// Step 2: Create Výdejka in Pohoda
-	const activePickedItems = order.items.filter((i) => !i.removed && i.pickedQty > 0);
-	let producedId = '';
-	if (activePickedItems.length > 0) {
-		const mode = env.POHODA_VYDEJKA_MODE || 'link';
-		const links =
-			mode === 'link'
-				? `<vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(order.orderNumber)}</typ:number></typ:sourceDocument></typ:link></vyd:links>`
-				: '';
-		const items =
-			mode === 'items'
-				? activePickedItems
-						.map(
-							(i) =>
-								`<vyd:vydejkaItem><vyd:quantity>${i.pickedQty}</vyd:quantity><vyd:stockItem><typ:stockItem><typ:ids>${esc(i.product.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`
-						)
-						.join('')
-				: '';
-		const xml = envelope(
-			`vyd${order.id}`,
-			`<vyd:vydejka version="2.0">${links}<vyd:vydejkaHeader><vyd:date>${today()}</vyd:date><vyd:text>${esc(`Výdej k obj. ${order.orderNumber} (WMS${picker ? ', ' + picker : ''})`)}</vyd:text><vyd:partnerIdentity><typ:address><typ:company>${esc(order.customerName)}</typ:company></typ:address></vyd:partnerIdentity></vyd:vydejkaHeader>${items ? `<vyd:vydejkaDetail>${items}</vyd:vydejkaDetail>` : ''}</vyd:vydejka>`
-		);
-		const { item } = await pohodaRequest(xml);
-		producedId = str(item?.vydejkaResponse?.producedDetails?.id);
-	}
-
-	await db
-		.update(orders)
-		.set({
-			pohodaOrderId: newPohodaOrderId,
-			intNote: updatedNote,
-			shoptetStatus: 'Vyřizena',
-			status: 'SYNCED_TO_POHODA',
-			pohodaNote: `Výdejka ID ${producedId || 'OK'} · stav=Vyřizena`
+			// Swapped product: same price as the ordered one
+			const orig = [...pohodaItems.values()].find((x) => x.includes(`<typ:ids>${l.originalCode}</typ:ids>`)) ?? '';
+			const price = orig.match(/<typ:unitPrice>([^<]+)<\/typ:unitPrice>/)?.[1];
+			const payVat = orig.match(/<ord:payVAT>([^<]+)<\/ord:payVAT>/)?.[1];
+			const rate = orig.match(/<ord:rateVAT[^>]*>([^<]+)<\/ord:rateVAT>/)?.[1];
+			return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${payVat ? `<vyd:payVAT>${payVat}</vyd:payVAT>` : ''}${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${price ? `<vyd:homeCurrency><typ:unitPrice>${price}</typ:unitPrice></vyd:homeCurrency>` : ''}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
 		})
-		.where(eq(orders.id, orderId));
-	return { producedId, updatedNote };
+		.join('');
+	if (!itemsXml) throw new Error('Nic k vydání – objednávka nemá žádnou napípanou položku.');
+
+	const xml = envelope(
+		`vyd${order.id}`,
+		`<vyd:vydejka version="2.0"><vyd:vydejkaHeader>${extIdXml('vyd', extId)}<vyd:date>${today()}</vyd:date>${numberOrder ? `<vyd:numberOrder>${numberOrder}</vyd:numberOrder>` : ''}<vyd:text>${esc(`Výdej k obj. ${order.orderNumber}`)}</vyd:text>${partnerXml ? `<vyd:partnerIdentity>${partnerXml}</vyd:partnerIdentity>` : ''}<vyd:intNote>${esc(intNote)}</vyd:intNote></vyd:vydejkaHeader><vyd:vydejkaDetail>${itemsXml}</vyd:vydejkaDetail></vyd:vydejka>`
+	);
+	const { item } = await pohodaRequest(xml);
+	const producedId = str(item?.vydejkaResponse?.producedDetails?.id);
+
+	// 3) Check what Pohoda really issued (it silently issues less when its stock is lower)
+	const warnings: string[] = [];
+	let producedNumber = str(item?.vydejkaResponse?.producedDetails?.number);
+	if (producedId) {
+		try {
+			const back = await vydejkaQuantities(Number(producedId));
+			producedNumber = producedNumber || back.number;
+			const want = new Map<string, number>();
+			for (const l of lines) want.set(l.code, (want.get(l.code) ?? 0) + l.qty);
+			for (const [code, q] of want) {
+				const got = back.qty.get(code) ?? 0;
+				if (Math.abs(got - q) > 0.001) warnings.push(`${code}: vydáno ${got} ks místo ${q} ks (v Pohodě chybí sklad?)`);
+			}
+		} catch {
+			warnings.push('Nepodařilo se ověřit množství ve výdejce – zkontroluj ji v Pohodě.');
+		}
+	}
+	await markDone(
+		`Výdejka ${producedNumber || producedId || 'OK'}${warnings.length ? ' ⚠ ' + warnings.join('; ') : ''}`
+	);
+	return { producedId, producedNumber, warnings };
 }
 
 export type PosCheckoutItem = {
@@ -774,82 +822,18 @@ export type PosCheckoutItem = {
 	vatRate: number;
 };
 
-/** Creates a receivedOrder in Pohoda from a POS sale */
-export async function createPosOrderInPohoda(input: {
-	paymentMethod: 'cash' | 'qr';
-	tier: string;
-	customerName?: string;
-	items: PosCheckoutItem[];
-	operatorCode?: string | null;
-	/** original sale time (queued sales) */
-	soldAt?: Date;
-}) {
-	if (!input.items.length) throw new Error('Košík je prázdný');
-	const payLabel = input.paymentMethod === 'cash' ? 'Hotově' : 'QR / Kartou';
-	const payType = input.paymentMethod === 'cash' ? 'cash' : 'draft';
-	const customer = input.customerName?.trim() || 'Pokladna (Koncový zákazník)';
+type PosSaleRow = typeof posQueue.$inferSelect;
 
-	const orderItemsXml = input.items
-		.map((it) => {
-			const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
-			return `<ord:orderItem>
-				<ord:text>${esc(it.name)}</ord:text>
-				<ord:quantity>${it.qty}</ord:quantity>
-				<ord:unit>ks</ord:unit>
-				<ord:payVAT>true</ord:payVAT>
-				<ord:rateVAT>${rateVat}</ord:rateVAT>
-				<ord:homeCurrency>
-					<typ:unitPrice>${it.unitPriceWithVat.toFixed(2)}</typ:unitPrice>
-				</ord:homeCurrency>
-				<ord:code>${esc(it.code)}</ord:code>
-				<ord:stockItem>
-					<typ:stockItem>
-						<typ:ids>${esc(it.code)}</typ:ids>
-					</typ:stockItem>
-				</ord:stockItem>
-			</ord:orderItem>`;
-		})
-		.join('\n');
-
-	const xml = envelope(
-		`pos-${Date.now()}`,
-		`<ord:order version="2.0">
-			<ord:orderHeader>
-				<ord:orderType>receivedOrder</ord:orderType>
-				<ord:date>${today()}</ord:date>
-				<ord:text>${esc(`Prodej na pokladně (${payLabel})`)}</ord:text>
-				<ord:partnerIdentity>
-					<typ:address>
-						<typ:name>${esc(customer)}</typ:name>
-					</typ:address>
-				</ord:partnerIdentity>
-				<ord:paymentType>
-					<typ:paymentType>${payType}</typ:paymentType>
-				</ord:paymentType>
-				<ord:isExecuted>false</ord:isExecuted>
-				<ord:intNote>${esc(`POS Chainway | Hladina: ${input.tier.toUpperCase()} | Platba: ${payLabel} | WMS: prodal=${signature(input.operatorCode, input.soldAt)}`)}</ord:intNote>
-			</ord:orderHeader>
-			<ord:orderDetail>
-				${orderItemsXml}
-			</ord:orderDetail>
-		</ord:order>`
-	);
-
-	const { item } = await pohodaRequest(xml);
-	const details = item?.orderResponse?.producedDetails;
-	const producedId = str(details?.id);
-	const producedNumber = str(details?.number);
-
-	return { producedId, producedNumber };
-}
-
-/** Saves a POS sale into the local queue when Pohoda mServer is offline */
+/** Saves a POS sale locally first – nothing is lost if Pohoda is offline or does not answer */
 export async function enqueuePosOrder(input: {
 	paymentMethod: 'cash' | 'qr';
 	tier: string;
 	items: PosCheckoutItem[];
 	operatorCode?: string | null;
+	customerName?: string;
+	variableSymbol?: string | null;
 }) {
+	if (!input.items.length) throw new Error('Košík je prázdný');
 	const totalWithVat = input.items.reduce((s, i) => s + i.unitPriceWithVat * i.qty, 0);
 	const [row] = await db
 		.insert(posQueue)
@@ -859,30 +843,96 @@ export async function enqueuePosOrder(input: {
 			operatorCode: input.operatorCode ?? null,
 			totalWithVat,
 			itemsJson: JSON.stringify(input.items),
+			customerName: input.customerName?.trim() || null,
+			variableSymbol: input.variableSymbol || null,
 			syncedToPohoda: false
 		})
 		.returning();
 	return row;
 }
 
-/** Flushes all queued POS sales to Pohoda */
-export async function pushQueuedPosSalesToPohoda() {
-	const pending = await getPendingChangesForPohoda();
-	const results: { id: number; orderNumber: string; totalWithVat: number }[] = [];
-	for (const sale of pending.posSales) {
-		const res = await createPosOrderInPohoda({
-			paymentMethod: sale.paymentMethod,
-			tier: sale.tier,
-			items: sale.items,
-			operatorCode: sale.operatorCode,
-			soldAt: sale.createdAt
-		});
-		const numStr = res.producedNumber || res.producedId || 'OK';
+/**
+ * Sends one POS sale to Pohoda like the Shoptet POS does: a received order + a výdejka made from it.
+ * Each step is skipped when it already exists in Pohoda, so it is safe to repeat.
+ */
+export async function processPosSale(sale: PosSaleRow) {
+	let items: PosCheckoutItem[] = [];
+	try {
+		items = JSON.parse(sale.itemsJson);
+	} catch {}
+	const payLabel = sale.paymentMethod === 'cash' ? 'Hotově' : 'QR platba';
+	const orderExt = `WMS-POS-${sale.id}`;
+	const vydExt = `WMS-POSV-${sale.id}`;
+	let orderNumber = sale.pohodaOrderNumber ?? '';
+	let orderId = sale.pohodaOrderId;
+
+	try {
+		// Step 1: the order
+		if (!orderId) {
+			const found = await findByExtId('order', orderExt);
+			if (found) {
+				orderId = found.id;
+				orderNumber = found.number;
+			} else {
+				const itemsXml = items
+					.map((it) => {
+						const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
+						return `<ord:orderItem><ord:text>${esc(it.name)}</ord:text><ord:quantity>${it.qty}</ord:quantity><ord:unit>ks</ord:unit><ord:payVAT>true</ord:payVAT><ord:rateVAT>${rateVat}</ord:rateVAT><ord:homeCurrency><typ:unitPrice>${it.unitPriceWithVat.toFixed(2)}</typ:unitPrice></ord:homeCurrency><ord:code>${esc(it.code)}</ord:code><ord:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></ord:stockItem></ord:orderItem>`;
+					})
+					.join('');
+				const vs = sale.variableSymbol ? ` | VS: ${sale.variableSymbol}` : '';
+				const xml = envelope(
+					`pos-${sale.id}`,
+					`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType>${sale.variableSymbol ? `<ord:numberOrder>${sale.variableSymbol}</ord:numberOrder>` : ''}<ord:date>${today()}</ord:date><ord:text>${esc(`Prodej na pokladně (${payLabel})`)}</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity><ord:paymentType><typ:paymentType>${sale.paymentMethod === 'cash' ? 'cash' : 'draft'}</typ:paymentType></ord:paymentType><ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()} | Platba: ${payLabel}${vs} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
+				);
+				const { item } = await pohodaRequest(xml);
+				const d = item?.orderResponse?.producedDetails;
+				orderId = Number(str(d?.id)) || null;
+				orderNumber = str(d?.number);
+			}
+			await db
+				.update(posQueue)
+				.set({ pohodaOrderId: orderId, pohodaOrderNumber: orderNumber || null, lastError: null })
+				.where(eq(posQueue.id, sale.id));
+		}
+		if (!orderId) throw new Error('Pohoda nevrátila ID objednávky');
+
+		// Step 2: the výdejka from the whole order (Pohoda marks the order Vyřízeno)
+		let vydNumber = '';
+		const vFound = await findByExtId('vydejka', vydExt);
+		if (vFound) vydNumber = vFound.number || String(vFound.id);
+		else {
+			if (!orderNumber) {
+				const inner = await fetchPohodaOrderRaw(orderId);
+				orderNumber = inner?.match(/<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
+			}
+			const xml = envelope(
+				`posv-${sale.id}`,
+				`<vyd:vydejka version="2.0"><vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(orderNumber)}</typ:number></typ:sourceDocument></typ:link></vyd:links><vyd:vydejkaHeader>${extIdXml('vyd', vydExt)}<vyd:date>${today()}</vyd:date><vyd:text>${esc(`Prodej na pokladně (${payLabel}) – obj. ${orderNumber}`)}</vyd:text><vyd:intNote>${esc(`POS Chainway | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)}`)}</vyd:intNote></vyd:vydejkaHeader></vyd:vydejka>`
+			);
+			const { item } = await pohodaRequest(xml);
+			const d = item?.vydejkaResponse?.producedDetails;
+			vydNumber = str(d?.number) || str(d?.id) || 'OK';
+		}
 		await db
 			.update(posQueue)
-			.set({ syncedToPohoda: true, pohodaOrderNumber: numStr })
+			.set({ syncedToPohoda: true, vydejkaNumber: vydNumber, lastError: null })
 			.where(eq(posQueue.id, sale.id));
-		results.push({ id: sale.id, orderNumber: numStr, totalWithVat: sale.totalWithVat });
+		return { ok: true as const, orderNumber, vydejkaNumber: vydNumber };
+	} catch (e) {
+		await db.update(posQueue).set({ lastError: (e as Error).message }).where(eq(posQueue.id, sale.id));
+		return { ok: false as const, error: (e as Error).message, orderNumber };
+	}
+}
+
+/** Sends the given (or all) waiting POS sales */
+export async function pushQueuedPosSalesToPohoda(onlyIds?: number[]) {
+	const rows = await db.select().from(posQueue).where(eq(posQueue.syncedToPohoda, false)).orderBy(posQueue.id);
+	const results: { id: number; ok: boolean; orderNumber: string; vydejkaNumber?: string; error?: string; totalWithVat: number }[] = [];
+	for (const sale of rows) {
+		if (onlyIds?.length && !onlyIds.includes(sale.id)) continue;
+		const r = await processPosSale(sale);
+		results.push({ id: sale.id, totalWithVat: sale.totalWithVat, ...r });
 	}
 	return results;
 }
@@ -897,70 +947,32 @@ export type ReceivingItem = {
 };
 
 /** Creates a Příjemka (pri:prijemka) in Pohoda */
-export async function createPrijemkaInPohoda(input: {
+async function createPrijemkaInPohoda(input: {
 	partnerName: string;
 	note?: string | null;
 	items: ReceivingItem[];
 	operatorCode?: string | null;
-	/** original receiving time (queued příjemky) */
 	receivedAt?: Date;
 }) {
 	if (!input.items.length) throw new Error('Příjemka neobsahuje žádné položky');
 	const partner = input.partnerName.trim() || 'Dodavatel';
-	const text = input.note?.trim()
-		? `Příjem zboží – ${input.note.trim()}`
-		: `Příjem zboží (${partner})`;
-
+	const text = input.note?.trim() ? `Příjem zboží – ${input.note.trim()}` : `Příjem zboží (${partner})`;
 	const itemsXml = input.items
 		.map((it) => {
 			const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
-			return `<pri:prijemkaItem>
-				<pri:text>${esc(it.name)}</pri:text>
-				<pri:quantity>${it.qty}</pri:quantity>
-				<pri:unit>ks</pri:unit>
-				<pri:payVAT>false</pri:payVAT>
-				<pri:rateVAT>${rateVat}</pri:rateVAT>
-				<pri:homeCurrency>
-					<typ:unitPrice>${Number(it.purchasingPrice || 0).toFixed(2)}</typ:unitPrice>
-				</pri:homeCurrency>
-				<pri:code>${esc(it.code)}</pri:code>
-				<pri:stockItem>
-					<typ:stockItem>
-						<typ:ids>${esc(it.code)}</typ:ids>
-					</typ:stockItem>
-				</pri:stockItem>
-			</pri:prijemkaItem>`;
+			return `<pri:prijemkaItem><pri:text>${esc(it.name)}</pri:text><pri:quantity>${it.qty}</pri:quantity><pri:unit>ks</pri:unit><pri:payVAT>false</pri:payVAT><pri:rateVAT>${rateVat}</pri:rateVAT><pri:homeCurrency><typ:unitPrice>${Number(it.purchasingPrice || 0).toFixed(2)}</typ:unitPrice></pri:homeCurrency><pri:code>${esc(it.code)}</pri:code><pri:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></pri:stockItem></pri:prijemkaItem>`;
 		})
-		.join('\n');
-
+		.join('');
 	const xml = envelope(
 		`pri-${Date.now()}`,
-		`<pri:prijemka version="2.0">
-			<pri:prijemkaHeader>
-				<pri:date>${today()}</pri:date>
-				<pri:text>${esc(text)}</pri:text>
-				<pri:partnerIdentity>
-					<typ:address>
-						<typ:company>${esc(partner)}</typ:company>
-					</typ:address>
-				</pri:partnerIdentity>
-				<pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote>
-			</pri:prijemkaHeader>
-			<pri:prijemkaDetail>
-				${itemsXml}
-			</pri:prijemkaDetail>
-		</pri:prijemka>`
+		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address><typ:company>${esc(partner)}</typ:company></typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail></pri:prijemka>`
 	);
-
 	const { item } = await pohodaRequest(xml);
 	const details = item?.prijemkaResponse?.producedDetails;
-	const producedId = str(details?.id);
-	const producedNumber = str(details?.number);
-
-	return { producedId, producedNumber };
+	return { producedId: str(details?.id), producedNumber: str(details?.number) };
 }
 
-/** Saves a Příjemka into the local queue when Pohoda is offline (or for later sync) */
+/** Saves a Příjemka into the queue; it is sent to Pohoda only from the Synchronizace screen */
 export async function enqueuePrijemka(input: {
 	partnerName: string;
 	note?: string | null;
@@ -969,10 +981,7 @@ export async function enqueuePrijemka(input: {
 }) {
 	const totalPcs = input.items.reduce((s, i) => s + i.qty, 0);
 	if (input.partnerName.trim()) {
-		await db
-			.insert(partners)
-			.values({ name: input.partnerName.trim() })
-			.onConflictDoNothing();
+		await db.insert(partners).values({ name: input.partnerName.trim() }).onConflictDoNothing();
 	}
 	const [row] = await db
 		.insert(receivingQueue)
@@ -988,25 +997,47 @@ export async function enqueuePrijemka(input: {
 	return row;
 }
 
-/** Flushes all queued Příjemky to Pohoda */
-export async function pushQueuedPrijemkyToPohoda() {
+/**
+ * Sends the given příjemky. A příjemka whose last send got no answer is "uncertain":
+ * it is skipped until someone checks Pohoda and sends it again with force (or deletes it).
+ */
+export async function pushQueuedPrijemkyToPohoda(onlyIds?: number[], force = false) {
 	const pending = await getPendingChangesForPohoda();
-	const results: { id: number; partnerName: string; docNumber: string; totalPcs: number }[] = [];
+	const results: { id: number; ok: boolean; partnerName: string; docNumber?: string; error?: string; totalPcs: number }[] = [];
 	for (const p of pending.prijemky) {
-		const res = await createPrijemkaInPohoda({
-			partnerName: p.partnerName,
-			note: p.note,
-			items: p.items,
-			operatorCode: p.operatorCode,
-			receivedAt: p.createdAt
-		});
-		const numStr = res.producedNumber || res.producedId || 'OK';
-		await db
-			.update(receivingQueue)
-			.set({ syncedToPohoda: true, pohodaDocNumber: numStr })
-			.where(eq(receivingQueue.id, p.id));
-		results.push({ id: p.id, partnerName: p.partnerName, docNumber: numStr, totalPcs: p.totalPcs });
+		if (onlyIds?.length && !onlyIds.includes(p.id)) continue;
+		if (p.uncertain && !force) {
+			results.push({ id: p.id, ok: false, partnerName: p.partnerName, totalPcs: p.totalPcs, error: 'Nejisté – nejdřív zkontroluj v Pohodě' });
+			continue;
+		}
+		try {
+			const res = await createPrijemkaInPohoda({
+				partnerName: p.partnerName,
+				note: p.note,
+				items: p.items,
+				operatorCode: p.operatorCode,
+				receivedAt: p.createdAt
+			});
+			const numStr = res.producedNumber || res.producedId || 'OK';
+			await db
+				.update(receivingQueue)
+				.set({ syncedToPohoda: true, pohodaDocNumber: numStr, uncertain: false, lastError: null })
+				.where(eq(receivingQueue.id, p.id));
+			results.push({ id: p.id, ok: true, partnerName: p.partnerName, docNumber: numStr, totalPcs: p.totalPcs });
+		} catch (e) {
+			const msg = (e as Error).message;
+			await db
+				.update(receivingQueue)
+				.set({ lastError: msg, uncertain: isNoAnswer(e) })
+				.where(eq(receivingQueue.id, p.id));
+			results.push({ id: p.id, ok: false, partnerName: p.partnerName, totalPcs: p.totalPcs, error: msg });
+		}
 	}
 	return results;
+}
+
+/** Removes a waiting příjemka from the queue (e.g. it was already created in Pohoda) */
+export async function dropQueuedPrijemka(id: number) {
+	await db.delete(receivingQueue).where(and(eq(receivingQueue.id, id), eq(receivingQueue.syncedToPohoda, false)));
 }
 

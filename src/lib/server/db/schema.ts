@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, boolean, real } from 'drizzle-orm/pg-core';
+import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, boolean, real, doublePrecision } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 export const orderStatus = pgEnum('order_status', ['PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA']);
@@ -54,6 +54,8 @@ export const orders = pgTable('orders', {
 	status: orderStatus('status').notNull().default('PENDING'),
 	pohodaNote: text('pohoda_note'),
 	pickedBy: varchar('picked_by', { length: 16 }),
+	/** set when the picker taps "Dokončit" – only then the order enters the Pohoda queue */
+	completedAt: timestamp('completed_at'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
@@ -70,7 +72,9 @@ export const orderItems = pgTable(
 		originalProductId: integer('original_product_id').references(() => products.id),
 		requestedQty: integer('requested_qty').notNull(),
 		pickedQty: integer('picked_qty').notNull().default(0),
-		removed: boolean('removed').notNull().default(false)
+		removed: boolean('removed').notNull().default(false),
+		/** id of the line in the Pohoda order (the výdejka links to it) */
+		pohodaItemId: integer('pohoda_item_id')
 	},
 	(t) => [index('order_items_order_idx').on(t.orderId)]
 );
@@ -84,6 +88,12 @@ export const posQueue = pgTable('pos_queue', {
 	syncedToPohoda: boolean('synced_to_pohoda').notNull().default(false),
 	pohodaOrderNumber: varchar('pohoda_order_number', { length: 64 }),
 	operatorCode: varchar('operator_code', { length: 16 }),
+	/** Pohoda order created for the sale (step 1); its výdejka is step 2 */
+	pohodaOrderId: integer('pohoda_order_id'),
+	vydejkaNumber: varchar('vydejka_number', { length: 64 }),
+	variableSymbol: varchar('variable_symbol', { length: 10 }),
+	customerName: text('customer_name'),
+	lastError: text('last_error'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
@@ -103,6 +113,9 @@ export const receivingQueue = pgTable('receiving_queue', {
 	syncedToPohoda: boolean('synced_to_pohoda').notNull().default(false),
 	pohodaDocNumber: varchar('pohoda_doc_number', { length: 64 }),
 	operatorCode: varchar('operator_code', { length: 16 }),
+	/** the last send got no answer – check Pohoda before sending again */
+	uncertain: boolean('uncertain').notNull().default(false),
+	lastError: text('last_error'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
@@ -116,7 +129,22 @@ export const operators = pgTable('operators', {
 	/** PIN in plain text: identification only (3–8 digits, prefix-free so the PDA can auto-login) */
 	pin: varchar('pin', { length: 8 }),
 	active: boolean('active').notNull().default(true),
+	/** may see the bank account movements (/bank) */
+	canBank: boolean('can_bank').notNull().default(false),
 	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+/** POS QR payments waiting for / matched to a Fio bank transfer */
+export const posPayments = pgTable('pos_payments', {
+	id: serial('id').primaryKey(),
+	vs: varchar('vs', { length: 10 }).notNull().unique(),
+	amount: doublePrecision('amount').notNull(),
+	/** waiting | paid | cancelled | manual */
+	status: varchar('status', { length: 16 }).notNull().default('waiting'),
+	fioTxId: varchar('fio_tx_id', { length: 32 }),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	paidAt: timestamp('paid_at'),
+	operatorCode: varchar('operator_code', { length: 16 })
 });
 
 /** Allowed devices (PDAs). Enrolled once with a one-time code, then identified by a long-lived cookie token */

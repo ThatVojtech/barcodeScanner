@@ -57,7 +57,7 @@
 							<td class="py-1.5 font-bold">{op.name}</td>
 							<td class="font-mono">{op.code}</td>
 							<td class="font-mono">{op.pin ?? '(nastav znovu)'}</td>
-							<td>{op.active ? 'aktivní' : 'deaktivován'}</td>
+							<td>{op.active ? 'aktivní' : 'deaktivován'}{op.canBank ? ' · 🏦 účet' : ''}</td>
 							<td class="text-right">
 								<button class="rounded bg-gray-800 px-2 py-1 text-xs" onclick={() => (editId = editId === op.id ? null : op.id)}>Upravit / PIN</button>
 								<form method="POST" action="?/toggle" use:enhance class="inline">
@@ -78,6 +78,7 @@
 										<input class="inp w-48 py-1 text-sm" name="name" placeholder="Jméno" value={op.name} />
 										<input class="inp w-24 py-1 text-sm uppercase" name="code" placeholder="Zkratka" value={op.code} />
 										<input class="inp w-36 py-1 text-sm" name="pin" placeholder="Nový PIN (nepovinné)" inputmode="numeric" autocomplete="off" />
+										<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="canBank" checked={op.canBank} /> Vidí pohyby na účtu</label>
 										<button class="btn bg-emerald-600 px-3 py-1 text-xs">Uložit</button>
 									</form>
 								</td>
@@ -93,6 +94,7 @@
 			<input class="inp w-48 py-1 text-sm" name="name" placeholder="Jméno (Jan Novák)" required />
 			<input class="inp w-24 py-1 text-sm uppercase" name="code" placeholder="JN" required />
 			<input class="inp w-28 py-1 text-sm" name="pin" placeholder="PIN" inputmode="numeric" autocomplete="off" required />
+			<label class="flex items-center gap-1 text-xs"><input type="checkbox" name="canBank" /> Vidí pohyby na účtu</label>
 			<button class="btn bg-blue-700 px-3 py-1 text-xs">+ Přidat skladníka</button>
 		</form>
 	</section>

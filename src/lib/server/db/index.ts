@@ -129,6 +129,15 @@ const initPromise = pglite
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS picked_by varchar(16);
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at timestamp;
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS pohoda_item_id integer;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS pohoda_order_id integer;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS vydejka_number varchar(64);
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS variable_symbol varchar(10);
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS customer_name text;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS last_error text;
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS uncertain boolean NOT NULL DEFAULT false;
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS last_error text;
 
 		CREATE TABLE IF NOT EXISTS operators (
 			id serial PRIMARY KEY,
@@ -140,6 +149,17 @@ const initPromise = pglite
 		);
 		ALTER TABLE operators ADD COLUMN IF NOT EXISTS pin varchar(8);
 		ALTER TABLE operators ALTER COLUMN pin_hash SET DEFAULT '';
+		ALTER TABLE operators ADD COLUMN IF NOT EXISTS can_bank boolean NOT NULL DEFAULT false;
+		CREATE TABLE IF NOT EXISTS pos_payments (
+			id serial PRIMARY KEY,
+			vs varchar(10) NOT NULL UNIQUE,
+			amount double precision NOT NULL,
+			status varchar(16) NOT NULL DEFAULT 'waiting',
+			fio_tx_id varchar(32),
+			created_at timestamp NOT NULL DEFAULT now(),
+			paid_at timestamp,
+			operator_code varchar(16)
+		);
 		CREATE TABLE IF NOT EXISTS devices (
 			id serial PRIMARY KEY,
 			name text NOT NULL,

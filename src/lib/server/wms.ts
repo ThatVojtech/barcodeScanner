@@ -18,9 +18,6 @@ export async function resolveBarcode(code: string) {
 	});
 	if (bc) return Object.assign(bc, { fromEshopFallback: false });
 
-	// Clean up any accidental non-numeric SKU entries in product_barcodes
-	await db.delete(productBarcodes).where(sql`${productBarcodes.barcode} !~ '^[0-9]+$'`);
-
 	// Fallback: only query E-shop for numeric EAN barcodes not yet in our local DB
 	if (!isNumericBarcode(norm)) return null;
 

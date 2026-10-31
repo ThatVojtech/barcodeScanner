@@ -2,12 +2,7 @@ import { json } from '@sveltejs/kit';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { products } from '$lib/server/db/schema';
-import {
-	createPrijemkaInPohoda,
-	enqueuePrijemka,
-	checkPohodaStatus,
-	type ReceivingItem
-} from '$lib/server/pohoda';
+import { enqueuePrijemka, type ReceivingItem } from '$lib/server/pohoda';
 
 import { logActivity } from '$lib/server/auth';
 
@@ -42,23 +37,8 @@ export const POST = async ({ request, locals }) => {
 			}
 		}
 
-		if (!queueOnly) {
-			const online = await checkPohodaStatus();
-			if (online) {
-				try {
-					const res = await createPrijemkaInPohoda({ partnerName, note, items, operatorCode });
-					await logActivity(locals.operator, 'receiving', res.producedNumber || res.producedId || null, {
-						partner: partnerName,
-						pcs: items.reduce((s, i) => s + i.qty, 0),
-						lines: items.length
-					});
-					return json({ ok: true, queued: false, ...res, ms: Date.now() - t });
-				} catch {
-					// Fallback to queue if mServer drops connection
-				}
-			}
-		}
-
+		// Příjemky always wait in the queue and are sent from Synchronizace after a check
+		void queueOnly;
 		const row = await enqueuePrijemka({ partnerName, note, items, operatorCode });
 		await logActivity(locals.operator, 'receiving', `fronta #${row.id}`, {
 			partner: partnerName,

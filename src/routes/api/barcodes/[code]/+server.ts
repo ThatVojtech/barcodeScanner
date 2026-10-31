@@ -5,6 +5,7 @@ import { products, productBarcodes } from '$lib/server/db/schema';
 import { resolveBarcode, productBarcodesList, normalizeBarcode } from '$lib/server/wms';
 import { checkPohodaStatus, pushBarcodesToPohoda } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
+import { eanWarningsForProduct } from '$lib/server/ean-check';
 
 export const GET = async ({ params }) => {
 	const code = normalizeBarcode(params.code);
@@ -25,7 +26,8 @@ export const GET = async ({ params }) => {
 			queuedForPohoda: (!bc.syncedToPohoda && bc.multiplier === 1) || bc.product.eanDirty,
 			barcode: bc,
 			product: bc.product,
-			barcodes: await productBarcodesList(bc.productId)
+			barcodes: await productBarcodesList(bc.productId),
+			eanWarnings: await eanWarningsForProduct(bc.productId).catch(() => [])
 		});
 	}
 
@@ -40,7 +42,8 @@ export const GET = async ({ params }) => {
 			queuedForPohoda: prod.eanDirty || bcs.some((b) => !b.syncedToPohoda && b.multiplier === 1),
 			barcode: bcs[0] ?? { barcode: prod.code, multiplier: 1, label: 'Kód produktu' },
 			product: prod,
-			barcodes: bcs
+			barcodes: bcs,
+			eanWarnings: await eanWarningsForProduct(prod.id).catch(() => [])
 		});
 	}
 
@@ -86,7 +89,8 @@ export const DELETE = async ({ params, locals }) => {
 		pohodaOnline,
 		syncedImmediately,
 		queuedForPohoda,
-		barcodes: remaining
+		barcodes: remaining,
+		eanWarnings: await eanWarningsForProduct(existing.productId).catch(() => [])
 	});
 };
 

@@ -12,7 +12,7 @@ export const load = async ({ url }) => {
 	const f = logFilter(url);
 	const [ops, logs, summary, backups, devs] = await Promise.all([
 		db
-			.select({ id: operators.id, name: operators.name, code: operators.code, pin: operators.pin, active: operators.active })
+			.select({ id: operators.id, name: operators.name, code: operators.code, pin: operators.pin, active: operators.active, canBank: operators.canBank })
 			.from(operators)
 			.orderBy(desc(operators.active), asc(operators.name)),
 		db.select().from(activityLog).where(f.where).orderBy(desc(activityLog.id)).limit(500),
@@ -52,7 +52,8 @@ function readOperatorForm(fd: FormData) {
 	return {
 		name: String(fd.get('name') ?? '').trim(),
 		code: String(fd.get('code') ?? '').trim().toUpperCase(),
-		pin: String(fd.get('pin') ?? '').trim()
+		pin: String(fd.get('pin') ?? '').trim(),
+		canBank: fd.get('canBank') === 'on'
 	};
 }
 
@@ -63,20 +64,20 @@ async function codeTaken(code: string, exceptId?: number) {
 
 export const actions = {
 	create: async ({ request }) => {
-		const { name, code, pin } = readOperatorForm(await request.formData());
+		const { name, code, pin, canBank } = readOperatorForm(await request.formData());
 		if (!name || !CODE_RE.test(code)) return fail(400, { error: 'Vyplň jméno a zkratku (A–Z, 0–9, max 8 znaků)' });
 		if (!isValidPin(pin)) return fail(400, { error: 'PIN musí mít 3–8 číslic' });
 		const clash = await pinConflict(pin);
 		if (clash) return fail(400, { error: clash });
 		if (await codeTaken(code)) return fail(400, { error: `Zkratka ${code} už existuje` });
-		await db.insert(operators).values({ name, code, pin });
+		await db.insert(operators).values({ name, code, pin, canBank });
 		return { success: `Skladník ${name} (${code}) přidán` };
 	},
 	update: async ({ request }) => {
 		const fd = await request.formData();
 		const id = Number(fd.get('id'));
-		const { name, code, pin } = readOperatorForm(fd);
-		const set: Partial<typeof operators.$inferInsert> = {};
+		const { name, code, pin, canBank } = readOperatorForm(fd);
+		const set: Partial<typeof operators.$inferInsert> = { canBank };
 		if (name) set.name = name;
 		if (code) {
 			if (!CODE_RE.test(code)) return fail(400, { error: 'Zkratka: A–Z, 0–9, max 8 znaků' });

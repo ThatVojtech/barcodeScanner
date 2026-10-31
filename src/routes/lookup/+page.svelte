@@ -4,6 +4,7 @@
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import LearnModal from '$lib/components/LearnModal.svelte';
+	import EanCheckMenu from '$lib/components/EanCheckMenu.svelte';
 
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	let info = $state<any>(null);
@@ -137,6 +138,7 @@
 			const r = await res.json();
 			if (r.ok) {
 				info.barcodes = r.barcodes;
+				if (r.eanWarnings) info.eanWarnings = r.eanWarnings;
 				if (r.queuedForPohoda) {
 					info.queuedForPohoda = true;
 					statusNotice = `⏳ EAN ${editingBc.barcode} odstraněn (zápis do Pohody zařazen do fronty)`;
@@ -173,7 +175,7 @@
 	<div class="flex items-center gap-2">
 		<a href="/" class="btn bg-gray-800 px-3 py-1.5">←</a>
 		<h1 class="flex-1 text-lg font-black">{learnMode ? 'Příjem / Naučit EAN' : 'Info o produktu'}</h1>
-		<a href="/missing-ean" class="rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-black text-black">Bez EANu →</a>
+		<EanCheckMenu />
 	</div>
 
 	<form
@@ -226,6 +228,15 @@
 			{:else if info.queuedForPohoda}
 				<div class="mb-2 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-500/40">
 					⏳ Změna EANu čeká ve frontě na zápis do Pohody
+				</div>
+			{/if}
+
+			{#if info.eanWarnings?.length}
+				<div class="mb-2 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-xs text-amber-300 ring-1 ring-amber-500/40">
+					<div class="font-black">⚠ Zkontroluj EAN:</div>
+					{#each info.eanWarnings as w}
+						<div class="leading-snug">• {w}</div>
+					{/each}
 				</div>
 			{/if}
 
