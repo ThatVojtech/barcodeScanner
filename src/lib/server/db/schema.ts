@@ -93,6 +93,8 @@ export const posQueue = pgTable('pos_queue', {
 	vydejkaNumber: varchar('vydejka_number', { length: 64 }),
 	variableSymbol: varchar('variable_symbol', { length: 10 }),
 	customerName: text('customer_name'),
+	/** set when the cashier confirms the payment (cash / card / QR) */
+	paid: boolean('paid').notNull().default(false),
 	lastError: text('last_error'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });

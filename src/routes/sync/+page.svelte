@@ -56,6 +56,7 @@
 		return false;
 	}
 
+	const PAY: Record<string, string> = { cash: 'Hotově', card: 'Kartou', qr: 'QR' };
 	type PushResult = { text: string; ok: boolean };
 	let pushResults = $state<PushResult[]>([]);
 
@@ -280,11 +281,21 @@
 				{#each data.pendingToPohoda.posSales as s}
 					<div class="rounded-lg bg-gray-950 p-2 text-xs">
 						<div class="font-bold text-white">
-							Pokladna #{s.id} ({s.paymentMethod === 'cash' ? 'Hotově' : 'QR'}{s.variableSymbol ? `, VS ${s.variableSymbol}` : ''}) – {Math.round(s.totalWithVat)} Kč
+							Pokladna #{s.id} ({s.paid ? (PAY[s.paymentMethod] ?? s.paymentMethod) : 'NEZAPLACENO'}{s.variableSymbol ? `, VS ${s.variableSymbol}` : ''}) – {Math.round(s.totalWithVat)} Kč
 						</div>
 						<div class="text-gray-400">{s.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}</div>
 						{#if s.orderNumber}<div class="text-gray-400">Objednávka {s.orderNumber} už je v Pohodě, chybí výdejka</div>{/if}
 						{#if s.lastError}<div class="text-red-400">Chyba: {s.lastError}</div>{/if}
+						{#if !s.paid}
+							<div class="mt-0.5 text-amber-300">Rozpracovaný prodej – dokonči ho na pokladně, nebo ho zruš.</div>
+							<button
+								class="btn mt-1 w-full py-1.5 text-xs font-black {armed === 'poscancel' + s.id ? 'bg-red-600' : 'bg-gray-700'}"
+								disabled={!!running}
+								onclick={() => push('pos-cancel', [s.id], false, 'poscancel')}
+							>
+								{armed === 'poscancel' + s.id ? 'Opravdu? Ťukni znovu' : 'Zrušit prodej (smaže objednávku)'}
+							</button>
+						{/if}
 					</div>
 				{/each}
 			</div>

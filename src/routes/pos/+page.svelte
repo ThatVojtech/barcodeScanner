@@ -42,7 +42,7 @@
 	let qtyModalCode = $state<string | null>(null);
 	let qtyDraft = $state<number>(1);
 	let learningBarcode = $state('');
-	let payModal = $state<'' | 'cash' | 'qr'>('');
+	let payModal = $state<'' | 'confirm' | 'choose' | 'cash' | 'card' | 'qr'>('');
 	let cashGiven = $state<number | null>(null);
 	let submittingOrder = $state(false);
 	let lastOrderInfo = $state('');
@@ -277,7 +277,7 @@
 				await fetch('/api/pos/qr', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ amount })
+					body: JSON.stringify({ amount, vs: sale?.vs ?? undefined })
 				})
 			).json();
 			if (!r.ok) {
@@ -312,7 +312,7 @@
 		if (!qrPay || qrCheckoutStarted) return;
 		qrCheckoutStarted = true;
 		ok();
-		finishSale(qrPay.vs);
+		paySale('qr');
 	}
 
 	async function qrAction(action: 'cancel' | 'manual') {
@@ -362,43 +362,134 @@
 		};
 	});
 
-	async function finishSale(variableSymbol?: string) {
+	// Sale in progress: the order exists (or is queued), waiting for the payment
+	type PendingSale = { id: number; orderNumber: string | null; vs: string | null; total: number; offline: boolean };
+	const SALE_KEY = 'wms_pos_pending_sale_v1';
+	let sale = $state<PendingSale | null>(null);
+	let cancelArmed = $state(false);
+	let cardArmed = $state(false);
+
+	function saveSale() {
+		try {
+			if (sale) localStorage.setItem(SALE_KEY, JSON.stringify({ sale, cart: $state.snapshot(cart), tier }));
+			else localStorage.removeItem(SALE_KEY);
+		} catch {}
+	}
+
+	// Restore an unfinished payment after a reload / screen off
+	$effect(() => {
+		try {
+			const raw = localStorage.getItem(SALE_KEY);
+			if (!raw) return;
+			const s = JSON.parse(raw);
+			sale = s.sale;
+			cart = s.cart;
+			tier = s.tier;
+			payModal = 'choose';
+		} catch {}
+	});
+
+	/** Step 1: "Určitě?" → order in Pohoda, its number is the VS */
+	async function createSale() {
 		if (submittingOrder || cart.length === 0) return;
 		submittingOrder = true;
 		try {
-			const res = await fetch('/api/pos/checkout', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					paymentMethod: payModal === 'qr' ? 'qr' : 'cash',
-					...(variableSymbol ? { variableSymbol } : {}),
-					tier,
-					items: cart.map((i) => ({
-						code: i.code,
-						name: i.full_name,
-						qty: i.qty,
-						unitPriceWithVat: unitPrice(i, tier),
-						vatRate: i.vat_rate
-					}))
+			const r = await (
+				await fetch('/api/pos/checkout', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						tier,
+						items: cart.map((i) => ({
+							code: i.code,
+							name: i.full_name,
+							qty: i.qty,
+							unitPriceWithVat: unitPrice(i, tier),
+							vatRate: i.vat_rate
+						}))
+					})
 				})
-			});
-			const r = await res.json();
+			).json();
+			if (!r.ok) {
+				error('Chyba: ' + r.error);
+				return;
+			}
+			sale = { id: r.saleId, orderNumber: r.orderNumber, vs: r.vs, total: Math.round(totalActive), offline: r.offline };
+			saveSale();
+			payModal = 'choose';
+			ok();
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			submittingOrder = false;
+		}
+	}
+
+	/** Step 2: payment confirmed → výdejka in Pohoda */
+	async function paySale(method: 'cash' | 'card' | 'qr') {
+		if (!sale || submittingOrder) return;
+		submittingOrder = true;
+		try {
+			const r = await (
+				await fetch(`/api/pos/sale/${sale.id}`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'pay', method })
+				})
+			).json();
 			if (!r.ok) {
 				error('Chyba zápisu: ' + r.error);
 				return;
 			}
 			lastOrderInfo = r.queued
-				? `⏳ Pohoda nepřipojena – prodej uložen do fronty (#${r.queueId})`
-				: `✔ Objednávka ${r.producedNumber || r.producedId || 'OK'} zapsána do Pohody`;
+				? `⏳ Zaplaceno – výdejka čeká ve frontě (Pohoda nepřipojena)`
+				: `✔ Obj. ${r.orderNumber} · výdejka ${r.vydejkaNumber} zapsána do Pohody`;
 			cart = [];
 			selectedCode = '';
 			tier = 'moc';
 			payModal = '';
 			cashGiven = null;
 			qrPay = null;
+			sale = null;
+			saveSale();
 			ok();
 		} catch (e) {
-			error('Chyba spojení s Pohodou: ' + (e as Error).message);
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			submittingOrder = false;
+		}
+	}
+
+	/** Customer changed their mind: delete the unpaid order, back to the cart */
+	async function cancelSale() {
+		if (!sale || submittingOrder) return;
+		if (!cancelArmed) {
+			cancelArmed = true;
+			setTimeout(() => (cancelArmed = false), 4000);
+			return;
+		}
+		cancelArmed = false;
+		submittingOrder = true;
+		try {
+			if (qrPay) await qrAction('cancel');
+			const r = await (
+				await fetch(`/api/pos/sale/${sale.id}`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'cancel' })
+				})
+			).json();
+			if (!r.ok) {
+				error(r.error);
+				return;
+			}
+			sale = null;
+			saveSale();
+			qrPay = null;
+			payModal = '';
+			lastOrderInfo = 'Prodej zrušen, objednávka smazána';
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
 		} finally {
 			submittingOrder = false;
 		}
@@ -440,13 +531,8 @@
 				break;
 			}
 			case 'pay_cash':
-				if (cart.length > 0) {
-					cashGiven = null;
-					payModal = 'cash';
-				}
-				break;
 			case 'pay_qr':
-				if (cart.length > 0) payModal = 'qr';
+				if (cart.length > 0) payModal = 'confirm';
 				break;
 			case 'search_focus':
 				searchInputEl?.focus();
@@ -648,22 +734,11 @@
 			</div>
 			<button
 				type="button"
-				class="rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-black text-white disabled:opacity-40"
+				class="rounded-lg bg-emerald-600 px-5 py-2.5 text-base font-black text-white disabled:opacity-40"
 				disabled={cart.length === 0}
-				onclick={() => {
-					cashGiven = null;
-					payModal = 'cash';
-				}}
+				onclick={() => (payModal = 'confirm')}
 			>
-				Hotově
-			</button>
-			<button
-				type="button"
-				class="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-black text-white disabled:opacity-40"
-				disabled={cart.length === 0}
-				onclick={() => (payModal = 'qr')}
-			>
-				QR
+				Zaplatit
 			</button>
 		</div>
 	</div>
@@ -759,6 +834,101 @@
 	</form>
 {/if}
 
+<!-- Step 1: confirm → creates the order in Pohoda -->
+{#if payModal === 'confirm'}
+	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
+		<div class="flex items-center justify-between">
+			<h2 class="text-base font-black">Určitě zaplatit?</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
+		</div>
+		<div class="flex flex-col gap-2">
+			<div class="rounded-xl bg-gray-900 p-3 text-center">
+				<div class="text-xs text-gray-400">K úhradě</div>
+				<div class="text-3xl font-black text-white">{fmtRound(Math.round(totalActive))} Kč</div>
+				<div class="text-[11px] text-gray-400">{totalPcs} ks · {fmt(totalWithoutVat)} Kč bez DPH</div>
+			</div>
+			<div class="max-h-60 overflow-auto rounded-xl border border-gray-800 bg-gray-900/60 p-2 text-xs text-gray-300">
+				{#each cart as it}
+					<div class="flex justify-between py-0.5">
+						<span class="truncate pr-2">{it.qty}× {it.full_name}</span>
+						<span class="font-bold whitespace-nowrap">{fmtRound(unitPrice(it, tier) * it.qty)} Kč</span>
+					</div>
+				{/each}
+			</div>
+			<div class="text-center text-[11px] text-gray-400">Vytvoří se objednávka v Pohodě. Způsob platby vybereš v dalším kroku.</div>
+		</div>
+		<div class="grid grid-cols-2 gap-2">
+			<button class="btn bg-gray-800 py-3" onclick={() => (payModal = '')}>Zpět</button>
+			<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={createSale}>
+				{submittingOrder ? 'Vytvářím…' : 'Ano, zaplatit'}
+			</button>
+		</div>
+	</div>
+{/if}
+
+<!-- Step 2: choose the payment method -->
+{#if payModal === 'choose' && sale}
+	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
+		<h2 class="text-base font-black">Jak zákazník platí?</h2>
+		<div class="rounded-xl bg-gray-900 p-3 text-center">
+			<div class="text-3xl font-black text-white">{fmtRound(sale.total)} Kč</div>
+			{#if sale.orderNumber}
+				<div class="mt-1 text-sm text-gray-300">Objednávka <b class="font-mono">{sale.orderNumber}</b></div>
+				<div class="text-xs text-gray-400">VS <span class="font-mono">{sale.vs}</span></div>
+			{:else}
+				<div class="mt-1 text-xs font-bold text-amber-400">
+					Pohoda nepřipojena – objednávka se vytvoří později. QR platba teď nejde.
+				</div>
+			{/if}
+		</div>
+		<div class="flex flex-col gap-2">
+			<button class="btn bg-emerald-600 py-4 text-lg font-black" onclick={() => { cashGiven = null; payModal = 'cash'; }}>💵 Hotově</button>
+			<button class="btn bg-indigo-600 py-4 text-lg font-black" onclick={() => (payModal = 'card')}>💳 Kartou</button>
+			<button class="btn bg-blue-600 py-4 text-lg font-black" disabled={!sale.vs} onclick={() => (payModal = 'qr')}>📱 QR platba</button>
+		</div>
+		<button class="btn py-2.5 text-sm font-bold {cancelArmed ? 'bg-red-600' : 'bg-gray-800 text-red-300'}" disabled={submittingOrder} onclick={cancelSale}>
+			{cancelArmed ? 'Opravdu zrušit? Ťukni znovu' : 'Zrušit prodej (smaže objednávku)'}
+		</button>
+	</div>
+{/if}
+
+<!-- Card: the order number goes into the terminal -->
+{#if payModal === 'card' && sale}
+	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
+		<div class="flex items-center justify-between">
+			<h2 class="text-base font-black">💳 Platba kartou</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
+		</div>
+		<div class="flex flex-col gap-3 text-center">
+			<div class="rounded-xl bg-gray-900 p-3">
+				<div class="text-xs text-gray-400">Částka do terminálu</div>
+				<div class="text-4xl font-black text-white">{fmtRound(sale.total)} Kč</div>
+			</div>
+			{#if sale.vs}
+				<div class="rounded-xl bg-gray-900 p-3">
+					<div class="text-xs text-gray-400">Do terminálu zadej číslo</div>
+					<div class="font-mono text-4xl font-black tracking-wider text-white">{sale.vs}</div>
+				</div>
+			{/if}
+		</div>
+		<button
+			class="btn py-4 text-lg font-black {cardArmed ? 'bg-amber-600' : 'bg-indigo-600'}"
+			disabled={submittingOrder}
+			onclick={() => {
+				if (!cardArmed) {
+					cardArmed = true;
+					setTimeout(() => (cardArmed = false), 4000);
+					return;
+				}
+				cardArmed = false;
+				paySale('card');
+			}}
+		>
+			{submittingOrder ? 'Zapisuji…' : cardArmed ? 'Terminál schválil? Ťukni znovu' : '✔ Zaplaceno kartou'}
+		</button>
+	</div>
+{/if}
+
 <!-- Cash Payment Modal -->
 {#if payModal === 'cash'}
 	{@const toPay = Math.round(totalActive)}
@@ -766,7 +936,7 @@
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-black">💵 Platba hotově</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
 		</div>
 
 		<div class="flex flex-col gap-2">
@@ -800,8 +970,8 @@
 			</div>
 		</div>
 
-		<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={() => finishSale()}>
-			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Zaplaceno (Zapsat do Pohody)'}
+		<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={() => paySale('cash')}>
+			{submittingOrder ? 'Zapisuji do Pohody…' : '✔ Přijato hotově'}
 		</button>
 	</div>
 {/if}
@@ -811,8 +981,8 @@
 	{@const toPay = Math.round(totalActive)}
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
-			<h2 class="text-base font-black">📱 Platba QR / Kartou</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
+			<h2 class="text-base font-black">📱 QR platba{sale?.orderNumber ? ` · obj. ${sale.orderNumber}` : ''}</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
 		</div>
 
 		<div class="flex flex-col gap-2 text-center">
@@ -856,7 +1026,7 @@
 				{#if submittingOrder}
 					<div class="text-sm font-bold">Zapisuji do Pohody…</div>
 				{:else}
-					<button class="btn w-full bg-white text-emerald-700" onclick={() => finishSale(qrPay?.vs)}>Zapsat prodej znovu</button>
+					<button class="btn w-full bg-white text-emerald-700" onclick={() => paySale('qr')}>Zapsat prodej znovu</button>
 				{/if}
 			</div>
 		{:else}

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { desc, like } from 'drizzle-orm';
+import { desc, eq, like } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { env } from '$env/dynamic/private';
 import { db } from '$lib/server/db';
@@ -31,8 +31,17 @@ export const POST = async ({ request, locals }) => {
 	const iban = (env.FIO_IBAN ?? '').replace(/\s/g, '');
 	if (!iban) return json({ ok: false, error: 'FIO_IBAN není nastaven' }, { status: 500 });
 
+	// VS = Pohoda order number when the order exists (preferred), else a generated one
+	let vs = String(body?.vs ?? '').replace(/\D/g, '').slice(-10);
+	if (vs) {
+		const [existing] = await db.select().from(posPayments).where(eq(posPayments.vs, vs)).limit(1);
+		if (!existing) {
+			await db.insert(posPayments).values({ vs, amount, operatorCode: locals.operator?.code ?? null });
+		} else if (existing.status !== 'paid' && existing.status !== 'manual') {
+			await db.update(posPayments).set({ amount, status: 'waiting' }).where(eq(posPayments.id, existing.id));
+		}
+	}
 	// Retry on a VS clash (two tills at once)
-	let vs = '';
 	for (let i = 0; i < 5 && !vs; i++) {
 		try {
 			const candidate = await nextVs();

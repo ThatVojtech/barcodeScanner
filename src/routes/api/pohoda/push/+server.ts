@@ -5,6 +5,7 @@ import {
 	pushQueuedPosSalesToPohoda,
 	pushQueuedPrijemkyToPohoda,
 	dropQueuedPrijemka,
+	cancelPosSale,
 	completeOrderInPohoda
 } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
@@ -37,6 +38,11 @@ export const POST = async ({ request, locals }) => {
 			const r = await pushQueuedPosSalesToPohoda(ids);
 			await logActivity(locals.operator, 'pohoda_push', null, { pos: r.map((x) => x.orderNumber || `#${x.id}`) });
 			return json({ ok: true, kind, results: r, ms: Date.now() - t });
+		}
+		if (kind === 'pos-cancel' && ids?.length) {
+			for (const id of ids) await cancelPosSale(id);
+			await logActivity(locals.operator, 'pos_sale', ids.map((i) => `#${i}`).join(','), { step: 'cancelled' });
+			return json({ ok: true, kind, results: [] });
 		}
 		if (kind === 'prijemky') {
 			const r = await pushQueuedPrijemkyToPohoda(ids, Boolean(body?.force));

@@ -331,7 +331,8 @@ export async function getPendingChangesForPohoda() {
 			} catch {}
 			return {
 				id: s.id,
-				paymentMethod: s.paymentMethod as 'cash' | 'qr',
+				paymentMethod: s.paymentMethod,
+				paid: s.paid,
 				tier: s.tier,
 				operatorCode: s.operatorCode,
 				totalWithVat: s.totalWithVat,
@@ -638,20 +639,53 @@ async function fetchPohodaOrderRaw(pohodaOrderId: number) {
 	return m ? m[1] : null;
 }
 
-/** Finds a document this app created earlier by its external id (null = not in Pohoda) */
-async function findByExtId(kind: 'order' | 'vydejka', ids: string) {
-	const filter = `<ftr:filter><ftr:extId><typ:ids>${esc(ids)}</typ:ids><typ:exSystemName>WMS</typ:exSystemName></ftr:extId></ftr:filter>`;
-	const req =
-		kind === 'order'
-			? `<lst:listOrderRequest version="2.0" orderVersion="2.0" orderType="receivedOrder"><lst:requestOrder>${filter}</lst:requestOrder></lst:listOrderRequest>`
-			: `<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka>${filter}</lst:requestVydejka></lst:listVydejkaRequest>`;
-	const { raw } = await pohodaRequest(envelope(`find-${kind}`, req));
-	const tag = kind === 'order' ? 'ord' : 'vyd';
-	const head = raw.match(new RegExp(`<${tag}:${kind === 'order' ? 'orderHeader' : 'vydejkaHeader'}>([\\s\\S]*?)</${tag}:${kind === 'order' ? 'orderHeader' : 'vydejkaHeader'}>`));
-	if (!head) return null;
-	const id = head[1].match(new RegExp(`<${tag}:id>(\\d+)</${tag}:id>`))?.[1];
-	const number = head[1].match(/<typ:numberRequested[^>]*>([^<]+)<\/typ:numberRequested>/)?.[1] ?? '';
-	return id ? { id: Number(id), number, raw } : null;
+// Pohoda ignores the extId filter in list requests (tested on 14301.14), so duplicates are found
+// by a marker like [WMS-POS-12] in the internal note and by the výdejky linked to the order.
+const marker = (ids: string) => `[${ids}]`;
+
+/** Výdejky linked to an order (from its export): id + number */
+function linkedVydejky(orderInner: string) {
+	const out: { id: number; number: string }[] = [];
+	const block = orderInner.match(/<ord:linkedDocuments>([\s\S]*?)<\/ord:linkedDocuments>/)?.[1] ?? '';
+	for (const m of block.matchAll(/<typ:link>([\s\S]*?)<\/typ:link>/g)) {
+		if (!/<typ:sourceAgenda>issueSlip<\/typ:sourceAgenda>/.test(m[1])) continue;
+		const id = Number(m[1].match(/<typ:id>(\d+)<\/typ:id>/)?.[1]);
+		if (id) out.push({ id, number: m[1].match(/<typ:number>([^<]+)<\/typ:number>/)?.[1] ?? '' });
+	}
+	return out;
+}
+
+/** A výdejka linked to the order that this app made (its intNote has the marker) */
+async function findOurVydejka(orderInner: string, ids: string) {
+	for (const v of linkedVydejky(orderInner)) {
+		const { raw } = await pohodaRequest(
+			envelope(
+				`chkvyd-${v.id}`,
+				`<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka><ftr:filter><ftr:id>${v.id}</ftr:id></ftr:filter></lst:requestVydejka></lst:listVydejkaRequest>`
+			)
+		);
+		if (raw.includes(marker(ids))) return v;
+	}
+	return null;
+}
+
+/** POS order created earlier for this sale (lost answer): searched among orders since the sale day */
+async function findPosOrder(sale: { id: number; createdAt: Date }) {
+	const from = new Date(sale.createdAt.getTime() - 864e5).toISOString().slice(0, 10);
+	const { raw } = await pohodaRequest(
+		envelope(
+			`findpos-${sale.id}`,
+			`<lst:listOrderRequest version="2.0" orderVersion="2.0" orderType="receivedOrder"><lst:requestOrder><ftr:filter><ftr:dateFrom>${from}</ftr:dateFrom></ftr:filter></lst:requestOrder></lst:listOrderRequest>`
+		)
+	);
+	const mk = marker(`WMS-POS-${sale.id}`);
+	for (const m of raw.matchAll(/<lst:order version="2\.0">([\s\S]*?)<\/lst:order>/g)) {
+		if (!m[1].includes(mk)) continue;
+		const id = Number(m[1].match(/<ord:id>(\d+)<\/ord:id>/)?.[1]);
+		const number = m[1].match(/<typ:numberRequested[^>]*>([^<]+)<\/typ:numberRequested>/)?.[1] ?? '';
+		if (id) return { id, number, inner: m[1] };
+	}
+	return null;
 }
 
 /** Reads back a výdejka: total quantity per stock code */
@@ -735,16 +769,17 @@ export async function completeOrderInPohoda(orderId: number, fallbackCode?: stri
 	const markDone = async (note: string) =>
 		db.update(orders).set({ status: 'SYNCED_TO_POHODA', pohodaNote: note }).where(eq(orders.id, orderId));
 
+	const inner = await fetchPohodaOrderRaw(order.pohodaOrderId);
+	if (!inner) throw new Error(`Objednávka ${order.orderNumber} v Pohodě neexistuje (smazaná?)`);
+
 	// 1) Výdejka already made by us earlier (lost answer)? Then just finish locally.
-	const existing = await findByExtId('vydejka', extId);
+	const existing = await findOurVydejka(inner, extId);
 	if (existing) {
 		await markDone(`Výdejka ${existing.number || existing.id} (už existovala)`);
 		return { producedId: String(existing.id), producedNumber: existing.number, warnings: [] as string[] };
 	}
 
 	// 2) The order must still be open in Pohoda
-	const inner = await fetchPohodaOrderRaw(order.pohodaOrderId);
-	if (!inner) throw new Error(`Objednávka ${order.orderNumber} v Pohodě neexistuje (smazaná?)`);
 	if (/<ord:isExecuted>true<\/ord:isExecuted>/.test(inner))
 		throw new Error(`Objednávka ${order.orderNumber} je v Pohodě už vyřízená – výdejku nevytvářím.`);
 	const pohodaItems = new Map<number, string>();
@@ -767,7 +802,7 @@ export async function completeOrderInPohoda(orderId: number, fallbackCode?: stri
 		...notPicked.map((r) => `nevychystáno ${r}`),
 		...lines.filter((l) => l.qty < l.orderedQty).map((l) => `${l.code} jen ${l.qty}/${l.orderedQty} ks`)
 	];
-	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''}`;
+	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''} ${marker(extId)}`;
 
 	const itemsXml = lines
 		.map((l) => {
@@ -826,7 +861,8 @@ type PosSaleRow = typeof posQueue.$inferSelect;
 
 /** Saves a POS sale locally first – nothing is lost if Pohoda is offline or does not answer */
 export async function enqueuePosOrder(input: {
-	paymentMethod: 'cash' | 'qr';
+	/** chosen after the order exists; 'pending' until then */
+	paymentMethod: string;
 	tier: string;
 	items: PosCheckoutItem[];
 	operatorCode?: string | null;
@@ -851,83 +887,136 @@ export async function enqueuePosOrder(input: {
 	return row;
 }
 
+export const POS_PAY_LABEL: Record<string, string> = { cash: 'Hotově', card: 'Kartou', qr: 'QR platba' };
+const POS_PAY_TYPE: Record<string, string> = { cash: 'cash', card: 'creditcard', qr: 'draft' };
+
+/** VS for the bank/terminal = digits of the Pohoda order number (max 10) */
+export const vsFromOrderNumber = (n: string) => n.replace(/\D/g, '').slice(-10);
+
+const loadSale = async (id: number) => (await db.select().from(posQueue).where(eq(posQueue.id, id)).limit(1))[0];
+
 /**
- * Sends one POS sale to Pohoda like the Shoptet POS does: a received order + a výdejka made from it.
- * Each step is skipped when it already exists in Pohoda, so it is safe to repeat.
+ * POS step 1 (before payment): creates the received order in Pohoda and returns its number.
+ * The payment method is not known yet – it goes to the výdejka in step 2.
  */
-export async function processPosSale(sale: PosSaleRow) {
+export async function createPosOrder(sale: PosSaleRow) {
+	if (sale.pohodaOrderId) return { orderId: sale.pohodaOrderId, orderNumber: sale.pohodaOrderNumber ?? '' };
 	let items: PosCheckoutItem[] = [];
 	try {
 		items = JSON.parse(sale.itemsJson);
 	} catch {}
-	const payLabel = sale.paymentMethod === 'cash' ? 'Hotově' : 'QR platba';
 	const orderExt = `WMS-POS-${sale.id}`;
+	let orderId: number | null = null;
+	let orderNumber = '';
+	const found = await findPosOrder(sale);
+	if (found) {
+		orderId = found.id;
+		orderNumber = found.number;
+	} else {
+		const itemsXml = items
+			.map((it) => {
+				const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
+				return `<ord:orderItem><ord:text>${esc(it.name)}</ord:text><ord:quantity>${it.qty}</ord:quantity><ord:unit>ks</ord:unit><ord:payVAT>true</ord:payVAT><ord:rateVAT>${rateVat}</ord:rateVAT><ord:homeCurrency><typ:unitPrice>${it.unitPriceWithVat.toFixed(2)}</typ:unitPrice></ord:homeCurrency><ord:code>${esc(it.code)}</ord:code><ord:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></ord:stockItem></ord:orderItem>`;
+			})
+			.join('');
+		const xml = envelope(
+			`pos-${sale.id}`,
+			`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType><ord:date>${today()}</ord:date><ord:text>Prodej na pokladně</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity><ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(orderExt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
+		);
+		const { item } = await pohodaRequest(xml);
+		const d = item?.orderResponse?.producedDetails;
+		orderId = Number(str(d?.id)) || null;
+		orderNumber = str(d?.number);
+	}
+	if (!orderId) throw new Error('Pohoda nevrátila ID objednávky');
+	if (!orderNumber) {
+		const inner = await fetchPohodaOrderRaw(orderId);
+		orderNumber = inner?.match(/<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
+	}
+	const vs = sale.variableSymbol || vsFromOrderNumber(orderNumber) || null;
+	await db
+		.update(posQueue)
+		.set({ pohodaOrderId: orderId, pohodaOrderNumber: orderNumber || null, variableSymbol: vs, lastError: null })
+		.where(eq(posQueue.id, sale.id));
+	return { orderId, orderNumber };
+}
+
+/** POS step 2 (after payment): výdejka from the whole order with the real payment method and VS */
+export async function finishPosSale(sale: PosSaleRow) {
 	const vydExt = `WMS-POSV-${sale.id}`;
-	let orderNumber = sale.pohodaOrderNumber ?? '';
-	let orderId = sale.pohodaOrderId;
+	if (!sale.pohodaOrderId) throw new Error('Prodej nemá objednávku v Pohodě');
+	const inner = await fetchPohodaOrderRaw(sale.pohodaOrderId);
+	if (!inner) throw new Error(`Objednávka ${sale.pohodaOrderNumber} v Pohodě není`);
+	// The POS order only ever gets our own výdejka – any linked one means it is done
+	const found = linkedVydejky(inner)[0] ?? null;
+	let vydNumber = found ? found.number || String(found.id) : '';
+	if (!found) {
+		const pay = POS_PAY_LABEL[sale.paymentMethod] ?? sale.paymentMethod;
+		const vs = sale.variableSymbol;
+		const xml = envelope(
+			`posv-${sale.id}`,
+			`<vyd:vydejka version="2.0"><vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(sale.pohodaOrderNumber ?? '')}</typ:number></typ:sourceDocument></typ:link></vyd:links><vyd:vydejkaHeader>${extIdXml('vyd', vydExt)}<vyd:date>${today()}</vyd:date>${vs ? `<vyd:symPar>${vs}</vyd:symPar>` : ''}<vyd:numberOrder>${esc(sale.pohodaOrderNumber ?? '')}</vyd:numberOrder><vyd:text>${esc(`Prodej na pokladně (${pay}) – obj. ${sale.pohodaOrderNumber}`)}</vyd:text><vyd:paymentType><typ:paymentType>${POS_PAY_TYPE[sale.paymentMethod] ?? 'cash'}</typ:paymentType></vyd:paymentType><vyd:intNote>${esc(`POS Chainway | Platba: ${pay}${vs ? ` | VS: ${vs}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(vydExt)}`)}</vyd:intNote></vyd:vydejkaHeader></vyd:vydejka>`
+		);
+		const { item } = await pohodaRequest(xml);
+		const d = item?.vydejkaResponse?.producedDetails;
+		vydNumber = str(d?.number) || str(d?.id) || 'OK';
+	}
+	await db
+		.update(posQueue)
+		.set({ syncedToPohoda: true, vydejkaNumber: vydNumber, lastError: null })
+		.where(eq(posQueue.id, sale.id));
+	return vydNumber;
+}
 
+/** Both steps, each skipped when already done – used for paid sales waiting in the queue */
+export async function processPosSale(sale: PosSaleRow) {
 	try {
-		// Step 1: the order
-		if (!orderId) {
-			const found = await findByExtId('order', orderExt);
-			if (found) {
-				orderId = found.id;
-				orderNumber = found.number;
-			} else {
-				const itemsXml = items
-					.map((it) => {
-						const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
-						return `<ord:orderItem><ord:text>${esc(it.name)}</ord:text><ord:quantity>${it.qty}</ord:quantity><ord:unit>ks</ord:unit><ord:payVAT>true</ord:payVAT><ord:rateVAT>${rateVat}</ord:rateVAT><ord:homeCurrency><typ:unitPrice>${it.unitPriceWithVat.toFixed(2)}</typ:unitPrice></ord:homeCurrency><ord:code>${esc(it.code)}</ord:code><ord:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></ord:stockItem></ord:orderItem>`;
-					})
-					.join('');
-				const vs = sale.variableSymbol ? ` | VS: ${sale.variableSymbol}` : '';
-				const xml = envelope(
-					`pos-${sale.id}`,
-					`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType>${sale.variableSymbol ? `<ord:numberOrder>${sale.variableSymbol}</ord:numberOrder>` : ''}<ord:date>${today()}</ord:date><ord:text>${esc(`Prodej na pokladně (${payLabel})`)}</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity><ord:paymentType><typ:paymentType>${sale.paymentMethod === 'cash' ? 'cash' : 'draft'}</typ:paymentType></ord:paymentType><ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()} | Platba: ${payLabel}${vs} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
-				);
-				const { item } = await pohodaRequest(xml);
-				const d = item?.orderResponse?.producedDetails;
-				orderId = Number(str(d?.id)) || null;
-				orderNumber = str(d?.number);
-			}
-			await db
-				.update(posQueue)
-				.set({ pohodaOrderId: orderId, pohodaOrderNumber: orderNumber || null, lastError: null })
-				.where(eq(posQueue.id, sale.id));
-		}
-		if (!orderId) throw new Error('Pohoda nevrátila ID objednávky');
-
-		// Step 2: the výdejka from the whole order (Pohoda marks the order Vyřízeno)
-		let vydNumber = '';
-		const vFound = await findByExtId('vydejka', vydExt);
-		if (vFound) vydNumber = vFound.number || String(vFound.id);
-		else {
-			if (!orderNumber) {
-				const inner = await fetchPohodaOrderRaw(orderId);
-				orderNumber = inner?.match(/<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
-			}
-			const xml = envelope(
-				`posv-${sale.id}`,
-				`<vyd:vydejka version="2.0"><vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(orderNumber)}</typ:number></typ:sourceDocument></typ:link></vyd:links><vyd:vydejkaHeader>${extIdXml('vyd', vydExt)}<vyd:date>${today()}</vyd:date><vyd:text>${esc(`Prodej na pokladně (${payLabel}) – obj. ${orderNumber}`)}</vyd:text><vyd:intNote>${esc(`POS Chainway | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)}`)}</vyd:intNote></vyd:vydejkaHeader></vyd:vydejka>`
-			);
-			const { item } = await pohodaRequest(xml);
-			const d = item?.vydejkaResponse?.producedDetails;
-			vydNumber = str(d?.number) || str(d?.id) || 'OK';
-		}
-		await db
-			.update(posQueue)
-			.set({ syncedToPohoda: true, vydejkaNumber: vydNumber, lastError: null })
-			.where(eq(posQueue.id, sale.id));
-		return { ok: true as const, orderNumber, vydejkaNumber: vydNumber };
+		const { orderNumber } = await createPosOrder(sale);
+		const fresh = await loadSale(sale.id);
+		const vydejkaNumber = await finishPosSale(fresh);
+		return { ok: true as const, orderNumber, vydejkaNumber };
 	} catch (e) {
 		await db.update(posQueue).set({ lastError: (e as Error).message }).where(eq(posQueue.id, sale.id));
-		return { ok: false as const, error: (e as Error).message, orderNumber };
+		return { ok: false as const, error: (e as Error).message, orderNumber: sale.pohodaOrderNumber ?? '' };
 	}
 }
 
-/** Sends the given (or all) waiting POS sales */
+/** Marks the sale paid and (when Pohoda is online) creates the výdejka */
+export async function payPosSale(id: number, method: 'cash' | 'card' | 'qr', online: boolean) {
+	const sale = await loadSale(id);
+	if (!sale) throw new Error('Prodej nenalezen');
+	if (sale.syncedToPohoda) return { ok: true as const, queued: false, orderNumber: sale.pohodaOrderNumber ?? '', vydejkaNumber: sale.vydejkaNumber ?? '' };
+	await db.update(posQueue).set({ paid: true, paymentMethod: method }).where(eq(posQueue.id, id));
+	if (!online) return { ok: true as const, queued: true, orderNumber: sale.pohodaOrderNumber ?? '' };
+	const r = await processPosSale({ ...sale, paid: true, paymentMethod: method });
+	return r.ok ? { ...r, queued: false } : { ok: true as const, queued: true, orderNumber: r.orderNumber, error: r.error };
+}
+
+/** Cancels an unpaid sale: deletes the order this app created in Pohoda (no výdejka exists yet) */
+export async function cancelPosSale(id: number) {
+	const sale = await loadSale(id);
+	if (!sale) return;
+	if (sale.paid || sale.syncedToPohoda) throw new Error('Prodej už je zaplacený – nejde zrušit');
+	if (sale.pohodaOrderId) {
+		const { pack } = await pohodaRequest(
+			envelope(
+				`posdel-${sale.id}`,
+				`<ord:order version="2.0"><ord:actionType><ord:delete><ftr:filter agenda="prijate_objednavky"><ftr:id>${sale.pohodaOrderId}</ftr:id></ftr:filter></ord:delete></ord:actionType></ord:order>`
+			)
+		);
+		if ((pack?.responsePackItem ?? []).some((ri: any) => ri['@_state'] === 'error'))
+			throw new Error('Pohoda objednávku nesmazala – smaž ji ručně: ' + sale.pohodaOrderNumber);
+	}
+	await db.delete(posQueue).where(eq(posQueue.id, id));
+}
+
+/** Sends the given (or all) paid POS sales that are still waiting */
 export async function pushQueuedPosSalesToPohoda(onlyIds?: number[]) {
-	const rows = await db.select().from(posQueue).where(eq(posQueue.syncedToPohoda, false)).orderBy(posQueue.id);
+	const rows = await db
+		.select()
+		.from(posQueue)
+		.where(and(eq(posQueue.syncedToPohoda, false), eq(posQueue.paid, true)))
+		.orderBy(posQueue.id);
 	const results: { id: number; ok: boolean; orderNumber: string; vydejkaNumber?: string; error?: string; totalWithVat: number }[] = [];
 	for (const sale of rows) {
 		if (onlyIds?.length && !onlyIds.includes(sale.id)) continue;

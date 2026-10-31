@@ -136,6 +136,7 @@ const initPromise = pglite
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS variable_symbol varchar(10);
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS customer_name text;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS last_error text;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS paid boolean NOT NULL DEFAULT false;
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS uncertain boolean NOT NULL DEFAULT false;
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS last_error text;
 
