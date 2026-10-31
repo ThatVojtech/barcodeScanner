@@ -3,6 +3,12 @@ import { relations } from 'drizzle-orm';
 
 export const orderStatus = pgEnum('order_status', ['PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA']);
 
+/** Small key/value settings, e.g. which Pohoda the local data belongs to */
+export const appMeta = pgTable('app_meta', {
+	key: varchar('key', { length: 64 }).primaryKey(),
+	value: text('value').notNull()
+});
+
 export const products = pgTable(
 	'products',
 	{

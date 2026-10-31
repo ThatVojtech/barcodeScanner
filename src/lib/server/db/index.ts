@@ -129,6 +129,7 @@ const initPromise = pglite
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS picked_by varchar(16);
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS operator_code varchar(16);
+		CREATE TABLE IF NOT EXISTS app_meta (key varchar(64) PRIMARY KEY, value text NOT NULL);
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at timestamp;
 		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS pohoda_item_id integer;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS pohoda_order_id integer;

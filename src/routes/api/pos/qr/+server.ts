@@ -38,7 +38,10 @@ export const POST = async ({ request, locals }) => {
 		if (!existing) {
 			await db.insert(posPayments).values({ vs, amount, operatorCode: locals.operator?.code ?? null });
 		} else if (existing.status !== 'paid' && existing.status !== 'manual') {
-			await db.update(posPayments).set({ amount, status: 'waiting' }).where(eq(posPayments.id, existing.id));
+			await db
+				.update(posPayments)
+				.set({ amount, status: 'waiting', createdAt: new Date() })
+				.where(eq(posPayments.id, existing.id));
 		}
 	}
 	// Retry on a VS clash (two tills at once)

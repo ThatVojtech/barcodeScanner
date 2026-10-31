@@ -73,7 +73,7 @@ export const DELETE = async ({ params, locals }) => {
 		await db.update(products).set({ eanDirty: true }).where(eq(products.id, existing.productId));
 		if (pohodaOnline) {
 			try {
-				await pushBarcodesToPohoda();
+				await pushBarcodesToPohoda(undefined, existing.productId);
 				syncedImmediately = true;
 			} catch {
 				queuedForPohoda = true;

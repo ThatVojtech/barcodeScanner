@@ -6,6 +6,7 @@ import { findPayment, recentTransactions } from '$lib/server/fio';
 import { logActivity } from '$lib/server/auth';
 
 const CHECK_MINUTES = 20;
+const FIRST_CHECK_AFTER_MS = 15_000;
 
 const load = (vs: string) => db.select().from(posPayments).where(eq(posPayments.vs, vs)).limit(1).then((r) => r[0]);
 
@@ -19,7 +20,10 @@ export const GET = async ({ params }) => {
 	let bankError: string | null = null;
 	let checkedAt: Date | null = null;
 
-	if (p.status === 'waiting' && !expired) {
+	// Fio allows one request per 30 s – do not spend it before the customer can have paid
+	const tooEarly = Date.now() - p.createdAt.getTime() < FIRST_CHECK_AFTER_MS;
+
+	if (p.status === 'waiting' && !expired && !tooEarly) {
 		const tx = await findPayment(p.vs, p.amount, p.createdAt);
 		const r = await recentTransactions(); // cached, no extra Fio call
 		bankError = r.error;

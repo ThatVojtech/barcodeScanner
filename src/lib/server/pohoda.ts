@@ -7,7 +7,7 @@ import { XMLParser } from 'fast-xml-parser';
 import { env } from '$env/dynamic/private';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
-import { products, productBarcodes, orders, orderItems, posQueue, partners, receivingQueue } from './db/schema';
+import { products, productBarcodes, orders, orderItems, posQueue, partners, receivingQueue, appMeta } from './db/schema';
 import { signature } from './auth';
 
 const NS = {
@@ -61,7 +61,8 @@ function sqlExcluded(col: string) {
 
 /** Fast health check whether Pohoda mServer is reachable */
 export async function checkPohodaStatus(): Promise<boolean> {
-	const xmlUrl = env.POHODA_MSERVER_URL || 'http://192.168.1.23:62563/xml';
+	const xmlUrl = env.POHODA_MSERVER_URL;
+	if (!xmlUrl) return false;
 	const statusUrl = xmlUrl.replace(/\/xml\/?$/, '/status');
 	try {
 		const res = await fetch(statusUrl, { signal: AbortSignal.timeout(3000) });
@@ -72,8 +73,29 @@ export async function checkPohodaStatus(): Promise<boolean> {
 }
 
 /** Low-level call: UTF-8 string -> win1250 -> mServer -> win1250 -> UTF-8 -> parsed object */
+/**
+ * Safety lock: local data belongs to ONE Pohoda (IČO + mServer URL). If .env points to another one
+ * while old data is still here, every request is refused until the data is wiped (scripts/wipe-data.mjs).
+ */
+let targetOk: string | null = null;
+const currentTarget = () => `${env.POHODA_ICO ?? ''}|${env.POHODA_MSERVER_URL ?? ''}`;
+/** Returns true when the target is not stored yet (it is stored after the first successful answer) */
+async function assertPohodaTarget() {
+	const target = currentTarget();
+	if (targetOk === target) return false;
+	if (!env.POHODA_MSERVER_URL) throw new Error('POHODA_MSERVER_URL není nastaven v .env');
+	const [row] = await db.select().from(appMeta).where(eq(appMeta.key, 'pohoda_target')).limit(1);
+	if (row && row.value !== target)
+		throw new Error(
+			`Data v aplikaci patří jiné Pohodě (${row.value.split('|')[1]}). Nic nebylo odesláno – nejdřív smaž data (scripts/wipe-data.mjs).`
+		);
+	if (row) targetOk = target;
+	return !row;
+}
+
 export async function pohodaRequest(xml: string): Promise<{ item: any; pack: any; raw: string }> {
-	const url = env.POHODA_MSERVER_URL || 'http://192.168.1.23:62563/xml';
+	const firstContact = await assertPohodaTarget();
+	const url = env.POHODA_MSERVER_URL!;
 	const auth = iconv.encode(`${env.POHODA_USER ?? ''}:${env.POHODA_PASS ?? ''}`, 'win1250').toString('base64');
 	const res = await fetch(url, {
 		method: 'POST',
@@ -88,6 +110,12 @@ export async function pohodaRequest(xml: string): Promise<{ item: any; pack: any
 	if (!res.ok) throw new Error(`mServer HTTP ${res.status}: ${raw.slice(0, 500)}`);
 	const pack = parser.parse(raw)?.responsePack;
 	if (!pack) throw new Error('Neplatná odpověď mServeru: ' + raw.slice(0, 500));
+	if (env.POHODA_ICO && pack['@_ico'] && String(pack['@_ico']) !== env.POHODA_ICO)
+		throw new Error(`mServer patří jiné firmě (IČO ${pack['@_ico']}, v .env ${env.POHODA_ICO})`);
+	if (firstContact) {
+		await db.insert(appMeta).values({ key: 'pohoda_target', value: currentTarget() }).onConflictDoNothing();
+		targetOk = currentTarget();
+	}
 	if (pack['@_state'] === 'error') throw new Error('Pohoda: ' + (pack['@_note'] ?? 'error'));
 	const item = pack.responsePackItem?.[0];
 	if (item?.['@_state'] === 'error') throw new Error('Pohoda: ' + (item['@_note'] ?? 'error'));
@@ -379,11 +407,13 @@ export async function getPendingChangesForPohoda() {
 }
 
 /** Pushes newly learned or removed EAN barcodes from Device -> Pohoda stock cards (<stk:EAN>) */
-export async function pushBarcodesToPohoda(onlyIds?: number[]) {
+export async function pushBarcodesToPohoda(onlyIds?: number[], onlyProductId?: number) {
 	const pending = await getPendingChangesForPohoda();
 	const list = onlyIds?.length
 		? pending.barcodes.filter((b) => onlyIds.includes(b.id))
-		: pending.barcodes;
+		: onlyProductId
+			? pending.barcodes.filter((b) => b.productId === onlyProductId)
+			: pending.barcodes;
 
 	if (!list.length) return { updated: 0, changes: [] };
 
