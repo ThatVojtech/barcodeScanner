@@ -6,6 +6,16 @@ Doteď běžela na Windows PC (192.168.1.18:5173, vývojový režim). Na Macu po
 
 Projekt podrobně popisuje `Project information/project_overview.md`, přečti si ho.
 
+## Rozdělení práce
+
+- **Vývoj probíhá na PC.** Nové funkce (např. ceny a obrázky ze Shoptet feedu, B2B hladiny)
+  se píšou a testují tam a posílají na GitHub.
+- **Agent na Macu kód aplikace nemění** (`src/`, `scripts/`, schéma DB). Jen stahuje hotové
+  verze (kapitola 5), spravuje server, síť, zálohy a `.env`. Když uživatel požádá o novou
+  funkci nebo opravu kódu, odpověz, že se dělá na PC, a nic neupravuj.
+- Lokální změny na Macu necommituj ani nepushuj. Pokud `git pull` hlásí konflikt, nic
+  nepřepisuj a nahlas to uživateli.
+
 ## ⚠️ Pravidla – OSTRÁ Pohoda, nic nepokazit
 
 - `.env` míří na **ostrou Pohodu** (mServer `prodFitpro`, 192.168.1.23:62626, IČO 08410976).
