@@ -19,6 +19,8 @@
 		qty: number;
 		customPriceWithVat: number | null;
 		tiers: Record<TierKey, TierPrice>;
+		// e-shop sale price (0 = none); optional because carts saved before this field don't have it
+		action_price_vat?: number;
 	};
 	type SearchProduct = { id: number; code: string; name: string; stockQuantity: number };
 
@@ -176,7 +178,8 @@
 					stock_qty: data.stock_qty,
 					qty: addQty,
 					customPriceWithVat: null,
-					tiers: data.tiers
+					tiers: data.tiers,
+					action_price_vat: Number(data.action_price_vat) || 0
 				});
 			}
 			selectedCode = data.code;
@@ -222,6 +225,15 @@
 			menuItemCode = null;
 			ok();
 		}
+	}
+
+	const onAction = (item: CartItem) => !!item.action_price_vat && item.customPriceWithVat === item.action_price_vat;
+
+	/** Uses the e-shop sale price for this line, or goes back to the normal price */
+	function toggleActionPrice(item: CartItem) {
+		if (!item.action_price_vat) return;
+		item.customPriceWithVat = onAction(item) ? null : item.action_price_vat;
+		ok();
 	}
 
 	function resetManualPrice() {
@@ -650,6 +662,15 @@
 					<div class="flex items-center gap-1.5 text-[10px] text-gray-400">
 						<span class="font-mono">{item.code}</span>
 						<span>· {fmt(uPrice)}/ks</span>
+						{#if item.action_price_vat}
+							<button
+								type="button"
+								class="rounded px-1 text-[10px] font-bold {onAction(item) ? 'bg-pink-600 text-white' : 'bg-pink-600/25 text-pink-300'}"
+								onclick={(e) => (e.stopPropagation(), toggleActionPrice(item))}
+							>
+								{onAction(item) ? '✓ ' : ''}akce {fmt(item.action_price_vat)}
+							</button>
+						{/if}
 						{#if item.package_qty > 1}
 							<button
 								type="button"
@@ -758,6 +779,21 @@
 				</div>
 				<button class="rounded bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (menuItemCode = null)}>✕</button>
 			</div>
+
+			{#if menuItem.action_price_vat}
+				<button
+					type="button"
+					class="rounded-lg py-2 text-xs font-black {onAction(menuItem) ? 'bg-gray-700 text-white' : 'bg-pink-600 text-white'}"
+					onclick={() => {
+						toggleActionPrice(menuItem);
+						menuItemCode = null;
+					}}
+				>
+					{onAction(menuItem)
+						? `Vrátit běžnou cenu (${fmt(menuItem.tiers.moc.with_vat)} Kč)`
+						: `Použít akční cenu e-shopu: ${fmt(menuItem.action_price_vat)} Kč (běžně ${fmt(menuItem.tiers.moc.with_vat)})`}
+				</button>
+			{/if}
 
 			{#if !showManualPriceInput}
 				<button
