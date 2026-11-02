@@ -11,6 +11,8 @@
 	let priceInfo = $state<any>(null);
 	let priceLoading = $state(false);
 	let showPurchasePrice = $state(false);
+	// Key '2': all price tiers with margin; stays on across scans so pricing can be checked while scanning
+	let showTiers = $state(false);
 	let learning = $state('');
 	let manual = $state('');
 	let statusNotice = $state('');
@@ -48,6 +50,35 @@
 	const mocFromPohodaFallback = $derived(
 		Number(priceInfo?.tiers?.moc?.with_vat || 0) === 0 && Number(info?.product?.sellingPrice || 0) > 0
 	);
+
+	// Purchase price used for margins: weighted (real) when Pohoda has it, else the card's purchase price
+	const buyPrice = $derived.by(() => {
+		const p = info?.product;
+		if (!p) return { value: 0, weighted: false };
+		if (p.weightedPurchasePrice > 0) return { value: Number(p.weightedPurchasePrice), weighted: true };
+		return { value: Number(p.purchasingPrice || 0), weighted: false };
+	});
+
+	const tierRows = $derived.by(() => {
+		const t = priceInfo?.tiers;
+		if (!t) return [];
+		const buy = buyPrice.value;
+		const moc = Number(t.moc?.without_vat || 0);
+		return (['moc', 'silver', 'gold', 'plat'] as const).map((k) => {
+			const noVat = Number(t[k]?.without_vat || 0);
+			const withVat = Number(t[k]?.with_vat || 0);
+			const margin = buy > 0 && noVat > 0 ? ((noVat - buy) / noVat) * 100 : null;
+			return {
+				key: k,
+				label: k === 'moc' ? 'MoC' : String(t[k]?.label || k),
+				noVat,
+				withVat,
+				margin,
+				belowCost: buy > 0 && noVat > 0 && noVat < buy,
+				aboveMoc: k !== 'moc' && moc > 0 && noVat > moc
+			};
+		});
+	});
 
 	$effect(() => {
 		const s = manual.trim();
@@ -162,6 +193,7 @@
 		enabled: () => !learning && !editingBc,
 		onKey: (k) => {
 			if (k === '1' && info) showPurchasePrice = !showPurchasePrice;
+			else if (k === '2' && info) showTiers = !showTiers;
 			else if (k === '0') history.back();
 		}
 	});
@@ -275,7 +307,7 @@
 							<span class="text-[10px] text-amber-400">· Pohoda</span>
 						{/if}
 					</div>
-					<div class="text-[11px] text-gray-400">{fmt(mocWithoutVat)} Kč bez DPH</div>
+					<div class="text-[11px] text-gray-400">{fmt(mocWithoutVat)} Kč bez DPH · 1 nákup · 2 hladiny</div>
 				</div>
 				<div class="text-right">
 					{#if priceLoading && mocWithVat === 0}
@@ -301,6 +333,40 @@
 						<div class="mt-0.5 flex items-center justify-between text-[11px] text-amber-300/80">
 							<span>Vážená nákupní:</span>
 							<span class="font-bold">{fmt(p.weightedPurchasePrice)} Kč bez DPH ({fmt(p.weightedPurchasePrice * vatMult)} s DPH)</span>
+						</div>
+					{/if}
+				</div>
+			{/if}
+
+			<!-- All price tiers with margin (toggled by physical key '2') -->
+			{#if showTiers}
+				<div class="mt-1.5 rounded-lg border border-sky-500/40 bg-sky-950/40 px-2.5 py-2 text-xs">
+					{#if tierRows.length === 0}
+						<div class="text-sky-300">{priceLoading ? 'Načítám ceník…' : 'Ceník B2B není dostupný'}</div>
+					{:else}
+						<div class="grid grid-cols-[1fr_auto_auto_auto] items-baseline gap-x-3 gap-y-1">
+							<div class="text-[10px] font-bold text-sky-300">Hladina</div>
+							<div class="text-right text-[10px] font-bold text-sky-300">s DPH</div>
+							<div class="text-right text-[10px] font-bold text-sky-300">bez DPH</div>
+							<div class="text-right text-[10px] font-bold text-sky-300">marže</div>
+							{#each tierRows as r (r.key)}
+								<div class="font-bold {r.belowCost ? 'text-red-400' : r.aboveMoc ? 'text-amber-300' : 'text-white'}">
+									{r.label}{r.belowCost ? ' ⚠ pod nákup' : r.aboveMoc ? ' ⚠ nad MoC' : ''}
+								</div>
+								<div class="text-right font-black text-white">{fmt(r.withVat)}</div>
+								<div class="text-right text-gray-300">{fmt(r.noVat)}</div>
+								<div class="text-right font-bold {r.margin === null ? 'text-gray-500' : r.margin < 0 ? 'text-red-400' : r.margin < 10 ? 'text-amber-300' : 'text-emerald-300'}">
+									{r.margin === null ? '—' : `${Math.round(r.margin)} %`}
+								</div>
+							{/each}
+						</div>
+						<div class="mt-1.5 text-[10px] text-sky-300/80">
+							{#if buyPrice.value > 0}
+								Nákup {fmt(buyPrice.value)} Kč bez DPH{buyPrice.weighted ? ' (vážená)' : ''}
+							{:else}
+								Pohoda nemá nákupní cenu, marže nejde spočítat
+							{/if}
+							· klávesa 2 skryje
 						</div>
 					{/if}
 				</div>
