@@ -3,9 +3,11 @@ import { json, redirect, type Handle } from '@sveltejs/kit';
 import { ADMIN_COOKIE, OPERATOR_COOKIE, getSession, purgeExpiredSessions } from '$lib/server/auth';
 
 import { startBackupSchedule } from '$lib/server/backup';
+import { startCatalogSchedule } from '$lib/server/catalog';
 import { DEVICE_COOKIE, getDevice } from '$lib/server/devices';
 
 startBackupSchedule();
+startCatalogSchedule();
 let lastPurge = 0;
 
 export const handle: Handle = async ({ event, resolve }) => {

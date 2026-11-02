@@ -189,6 +189,23 @@ const initPromise = pglite
 			created_at timestamp NOT NULL DEFAULT now()
 		);
 		CREATE INDEX IF NOT EXISTS activity_log_created_idx ON activity_log (created_at);
+		CREATE TABLE IF NOT EXISTS shop_items (
+			code varchar(64) PRIMARY KEY,
+			name text NOT NULL,
+			price_vat real NOT NULL DEFAULT 0,
+			action_price_vat real NOT NULL DEFAULT 0,
+			vat_rate integer NOT NULL DEFAULT 0,
+			ean varchar(64),
+			image_url text,
+			image_file varchar(160),
+			visible boolean NOT NULL DEFAULT true,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS b2b_prices (
+			code varchar(64) PRIMARY KEY,
+			tiers_json text NOT NULL,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
 
 		-- Seed initial partners from existing orders if partners table is empty
 		INSERT INTO partners (name)

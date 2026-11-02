@@ -5,4 +5,5 @@ build
 pgdata
 pgdata-*
 backups
+images
 *.log

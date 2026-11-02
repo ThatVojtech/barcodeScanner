@@ -7,7 +7,9 @@
 	const items = [
 		{ href: '/missing-ean', label: 'Bez EANu' },
 		{ href: '/suspicious-ean', label: 'Podezřelé EANy' },
-		{ href: '/suspicious-price', label: 'Podezřelé nákupky' }
+		{ href: '/ean-diff', label: 'EAN jiný než e-shop' },
+		{ href: '/suspicious-price', label: 'Podezřelé nákupky' },
+		{ href: '/price-diff', label: 'Rozdíly cen' }
 	];
 </script>
 

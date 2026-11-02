@@ -13,6 +13,11 @@
 	let showPurchasePrice = $state(false);
 	// Key '2': all price tiers with margin; stays on across scans so pricing can be checked while scanning
 	let showTiers = $state(false);
+	// Live check of the card in Pohoda after a scan (stock, purchase price, EAN)
+	let live = $state<{ state: 'checking' | 'ok' | 'offline' | 'error'; since?: string; eanChanged?: boolean; pohodaEan?: string | null; error?: string } | null>(null);
+	let priceBusy = $state(false);
+	let priceArmed = $state(false);
+	let priceArmTimer: ReturnType<typeof setTimeout>;
 	let learning = $state('');
 	let manual = $state('');
 	let statusNotice = $state('');
@@ -47,9 +52,65 @@
 		return Number(info?.product?.sellingPrice || 0);
 	});
 
-	const mocFromPohodaFallback = $derived(
-		Number(priceInfo?.tiers?.moc?.with_vat || 0) === 0 && Number(info?.product?.sellingPrice || 0) > 0
+	const retailSource = $derived<string>(
+		priceInfo?.retail_source ?? (Number(info?.product?.sellingPrice || 0) > 0 ? 'pohoda' : '')
 	);
+	const SOURCE_LABEL: Record<string, string> = { eshop: 'e-shop', b2b: 'B2B', pohoda: 'Pohoda' };
+
+	async function checkLive(code: string) {
+		live = { state: 'checking' };
+		try {
+			const r = await (await fetch(`/api/pohoda/card/${encodeURIComponent(code)}`)).json();
+			if (info?.product?.code !== code) return; // another product was scanned meanwhile
+			if (r.ok) {
+				Object.assign(info.product, r.product);
+				live = { state: 'ok', eanChanged: r.eanChanged, pohodaEan: r.pohodaEan };
+				// the price comparison uses the Pohoda selling price, refresh it too
+				if (priceInfo) {
+					const withVat = Math.round(r.product.sellingPrice * (1 + r.product.vatRate / 100) * 100) / 100;
+					priceInfo.pohoda_selling_vat = withVat;
+					priceInfo.price_diff = priceInfo.retail_source === 'eshop' && Math.abs(withVat - priceInfo.tiers.moc.with_vat) >= 0.5;
+				}
+			} else if (r.offline) live = { state: 'offline', since: r.since };
+			else live = { state: 'error', error: r.error };
+		} catch (e) {
+			if (info?.product?.code === code) live = { state: 'error', error: (e as Error).message };
+		}
+	}
+
+	async function overwritePohodaPrice() {
+		if (priceBusy || !info?.product) return;
+		if (!priceArmed) {
+			priceArmed = true;
+			clearTimeout(priceArmTimer);
+			priceArmTimer = setTimeout(() => (priceArmed = false), 4000);
+			return;
+		}
+		priceArmed = false;
+		priceBusy = true;
+		try {
+			const r = await (
+				await fetch('/api/pohoda/selling-price', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ code: info.product.code })
+				})
+			).json();
+			if (r.ok) {
+				info.product.sellingPrice = r.sellingPrice;
+				if (priceInfo) {
+					priceInfo.pohoda_selling_vat = r.withVat;
+					priceInfo.price_diff = false;
+				}
+				statusNotice = `✔ Prodejní cena v Pohodě přepsána na ${fmt(r.withVat)} Kč s DPH`;
+				ok();
+			} else error(r.error);
+		} catch (e) {
+			error((e as Error).message);
+		} finally {
+			priceBusy = false;
+		}
+	}
 
 	// Purchase price used for margins: weighted (real) when Pohoda has it, else the card's purchase price
 	const buyPrice = $derived.by(() => {
@@ -104,6 +165,8 @@
 		if (!code) return;
 		suggestions = [];
 		priceInfo = null;
+		live = null;
+		priceArmed = false;
 		showPurchasePrice = false;
 		statusNotice = '';
 		try {
@@ -111,6 +174,7 @@
 			if (r.found) {
 				info = r;
 				ok();
+				if (r.product?.code) checkLive(r.product.code);
 				priceLoading = true;
 				fetch(`/api/pos/price?code=${encodeURIComponent(r.product.code || code)}`)
 					.then((res) => res.json())
@@ -294,7 +358,12 @@
 
 			<div class="mt-2 grid grid-cols-2 gap-1.5 text-center text-xs">
 				<div class="rounded-lg bg-gray-800 p-2">
-					Sklad {!info.pohodaOnline ? '(cache)' : ''}<br /><b class="text-2xl text-white">{p.stockQuantity}</b> ks
+					Sklad
+					{#if live?.state === 'ok'}<span class="text-emerald-400">✓ Pohoda</span>
+					{:else if live?.state === 'checking'}<span class="text-gray-500">ověřuji…</span>
+					{:else if live?.state === 'offline'}<span class="text-amber-400">(Pohoda nedostupná{live.since ? `, stav z ${new Date(live.since).toLocaleString('cs', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''})</span>
+					{:else if live?.state === 'error'}<span class="text-amber-400">(neověřeno)</span>{/if}
+					<br /><b class="text-2xl text-white">{p.stockQuantity}</b> ks
 				</div>
 				<div class="rounded-lg bg-gray-800 p-2">
 					Rezervace<br /><b class="text-2xl text-white">{p.reservedQuantity}</b> ks
@@ -306,11 +375,14 @@
 				<div>
 					<div class="text-xs font-bold text-gray-300">
 						Maloobchodní cena (MoC)
-						{#if mocFromPohodaFallback}
-							<span class="text-[10px] text-amber-400">· Pohoda</span>
+						{#if retailSource}
+							<span class="text-[10px] {retailSource === 'eshop' ? 'text-emerald-400' : 'text-amber-400'}">· {SOURCE_LABEL[retailSource]}</span>
 						{/if}
 					</div>
 					<div class="text-[11px] text-gray-400">{fmt(mocWithoutVat)} Kč bez DPH · 1 nákup · 2 hladiny</div>
+					{#if priceInfo?.action_price_vat > 0}
+						<div class="text-[11px] font-bold text-pink-300">Akce na e-shopu: {fmt(priceInfo.action_price_vat)} Kč</div>
+					{/if}
 				</div>
 				<div class="text-right">
 					{#if priceLoading && mocWithVat === 0}
@@ -322,6 +394,30 @@
 					{/if}
 				</div>
 			</div>
+
+			<!-- Pohoda selling price differs from the e-shop: offer to overwrite ONLY the price in Pohoda -->
+			{#if priceInfo?.price_diff}
+				<div class="mt-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs">
+					<div class="font-bold text-amber-300">
+						⚠ V Pohodě je jiná cena: {fmt(priceInfo.pohoda_selling_vat)} Kč (e-shop {fmt(mocWithVat)} Kč)
+					</div>
+					<div class="mt-0.5 text-[11px] text-amber-200/80">Přepíše se jen prodejní cena na kartě, nic jiného. B2B pak převezme správnou MoC.</div>
+					<button
+						type="button"
+						class="btn mt-1.5 w-full py-2 text-xs font-black {priceArmed ? 'bg-red-600' : 'bg-amber-600 text-black'}"
+						disabled={priceBusy}
+						onclick={overwritePohodaPrice}
+					>
+						{priceBusy ? 'Zapisuji do Pohody…' : priceArmed ? 'Opravdu? Ťukni znovu' : `Přepsat cenu v Pohodě na ${fmt(mocWithVat)} Kč`}
+					</button>
+				</div>
+			{/if}
+
+			{#if live?.state === 'ok' && live.eanChanged}
+				<div class="mt-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-500/40">
+					⚠ EAN na kartě v Pohodě se změnil na {live.pohodaEan || '(žádný)'} – někdo ho upravil mimo čtečku
+				</div>
+			{/if}
 
 			<!-- Purchase price (toggled by pressing physical key '1') -->
 			{#if showPurchasePrice}

@@ -159,6 +159,44 @@
 		}
 	}
 
+	// Price list cache (e-shop feed + images + B2B): runs in the background on the server, poll until done
+	// live status while a run is in progress; otherwise whatever the page load returned
+	let catalogLive = $state<typeof data.catalog | null>(null);
+	const catalog = $derived(catalogLive ?? data.catalog);
+	let catalogPoll: ReturnType<typeof setInterval> | undefined;
+	function pollCatalog() {
+		clearInterval(catalogPoll);
+		catalogPoll = setInterval(async () => {
+			try {
+				const r = await (await fetch('/api/catalog')).json();
+				if (r.ok) catalogLive = r.status;
+				if (!r.status?.running) {
+					clearInterval(catalogPoll);
+					await invalidateAll();
+					catalogLive = null;
+				}
+			} catch {}
+		}, 5000);
+	}
+	async function startCatalog() {
+		if (catalog.running) return;
+		try {
+			const r = await (await fetch('/api/catalog', { method: 'POST' })).json();
+			if (!r.ok) return error(r.error);
+			catalogLive = { ...catalog, running: true };
+			ok();
+			pollCatalog();
+		} catch (e) {
+			error((e as Error).message);
+		}
+	}
+	$effect(() => {
+		if (data.catalog.running) pollCatalog();
+		return () => clearInterval(catalogPoll);
+	});
+	const when = (iso?: string) =>
+		iso ? new Date(iso).toLocaleString('cs', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+
 	function handleKeybindCapture(e: KeyboardEvent) {
 		if (!listeningForAction) return;
 		if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
@@ -412,6 +450,43 @@
 				✔ {lastPullMessage}
 			</div>
 		{/if}
+	</div>
+
+	<!-- SECTION 3: price list cache (e-shop + B2B) -->
+	<div class="rounded-xl border border-emerald-500/40 bg-gray-900 p-2.5">
+		<div class="text-sm font-black text-emerald-300">Ceník e-shop + B2B</div>
+		<div class="mt-0.5 text-[11px] text-gray-400">
+			Stahuje se sám každý den v 6:00 (ceny, obrázky, B2B hladiny a sklad z Pohody). Do Pohody se nic nezapisuje.
+		</div>
+		<div class="mt-1.5 flex flex-col gap-0.5 rounded-lg bg-gray-950 p-2 text-xs text-gray-300">
+			{#if catalog.running}
+				<div class="font-bold text-emerald-300">⏳ Stahuji… (trvá několik minut, můžeš odejít)</div>
+			{/if}
+			<div>Naposledy: <b>{when(catalog.finishedAt)}</b></div>
+			{#if catalog.feed}
+				<div class={catalog.feed.error ? 'text-red-400' : ''}>
+					E-shop: {catalog.feed.error ? `chyba – ${catalog.feed.error}` : `${catalog.feed.items} položek, spárováno ${catalog.feed.paired}`}
+				</div>
+			{/if}
+			{#if catalog.images}
+				<div class={catalog.images.failed ? 'text-amber-300' : ''}>
+					Obrázky: {catalog.images.total} uloženo na serveru{catalog.images.downloaded ? `, nově ${catalog.images.downloaded}` : ''}{catalog.images.failed ? `, ${catalog.images.failed} se nestáhlo` : ''}
+				</div>
+			{/if}
+			{#if catalog.b2b}
+				<div class={catalog.b2b.error ? 'text-red-400' : ''}>
+					B2B ceny: {catalog.b2b.ok} produktů{catalog.b2b.failed ? ` (${catalog.b2b.failed} B2B nezná)` : ''}{catalog.b2b.error ? ` – ${catalog.b2b.error}` : ''}
+				</div>
+			{/if}
+			{#if catalog.stock}
+				<div class={catalog.stock.error ? 'text-amber-300' : ''}>
+					Sklad z Pohody: {catalog.stock.error ? catalog.stock.error : `${catalog.stock.received} karet`}
+				</div>
+			{/if}
+		</div>
+		<button class="btn mt-2 w-full bg-emerald-700 py-2.5 text-xs font-black" disabled={catalog.running} onclick={startCatalog}>
+			{catalog.running ? 'Stahuji ceník…' : 'Stáhnout ceník a obrázky teď'}
+		</button>
 	</div>
 </div>
 

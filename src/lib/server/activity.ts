@@ -19,7 +19,9 @@ export const ACTION_LABELS: Record<string, string> = {
 	ean_delete: 'EAN smazán',
 	pohoda_push: 'Odeslání fronty do Pohody',
 	pohoda_sync_orders: 'Stažení objednávek',
-	pohoda_sync_stock: 'Stažení skladu'
+	pohoda_sync_stock: 'Stažení skladu',
+	catalog_sync: 'Stažení ceníku (e-shop + B2B)',
+	price_update: 'Prodejní cena přepsána v Pohodě'
 };
 
 /** Log filter from query params (?op=JN&action=pick_scan&from=2026-10-01&to=2026-10-30), default last 7 days */

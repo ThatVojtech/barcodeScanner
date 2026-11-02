@@ -29,6 +29,29 @@ export const products = pgTable(
 	(t) => [index('products_code_idx').on(t.code)]
 );
 
+/** E-shop (Shoptet feed) data per product code: retail price, image, EAN. Refreshed nightly. */
+export const shopItems = pgTable('shop_items', {
+	code: varchar('code', { length: 64 }).primaryKey(),
+	name: text('name').notNull(),
+	priceVat: real('price_vat').notNull().default(0),
+	actionPriceVat: real('action_price_vat').notNull().default(0),
+	vatRate: integer('vat_rate').notNull().default(0),
+	ean: varchar('ean', { length: 64 }),
+	imageUrl: text('image_url'),
+	// file name in IMAGE_DIR, set once the image is downloaded; reset when imageUrl changes
+	imageFile: varchar('image_file', { length: 160 }),
+	visible: boolean('visible').notNull().default(true),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
+/** B2B (b2b.fitprosport.cz) tier prices per product code, cached so lookups don't need the internet */
+export const b2bPrices = pgTable('b2b_prices', {
+	code: varchar('code', { length: 64 }).primaryKey(),
+	// whole tiers object as the B2B API returns it: { moc, standard, silver, gold, plat } with with_vat / without_vat / label
+	tiersJson: text('tiers_json').notNull(),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
 export const productBarcodes = pgTable(
 	'product_barcodes',
 	{

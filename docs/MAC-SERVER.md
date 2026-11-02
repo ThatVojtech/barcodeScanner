@@ -61,6 +61,12 @@ npm ci
 | `BACKUP_DIR` | Windows cestu nahraď např. `/Users/<uživatel>/WMS-zalohy` (ideálně složka synchronizovaná do cloudu) |
 | `ORIGIN` | **přidej** `ORIGIN=http://MAC_IP:3000`. Bez něj produkční server odmítne formuláře (přihlášení do /admin) jako cross-site. |
 | `PORT` | volitelně, výchozí 3000 |
+| `SHOPTET_FEED_URL` | **přidej** – adresu feedu dá uživatel (obsahuje tajný klíč, nikam ji nevypisuj). Bez ní se nestáhnou ceny ani obrázky z e-shopu. |
+| `IMAGE_DIR` | volitelně, výchozí `./images` (obrázky produktů, cca 30 MB, v `.gitignore`) |
+
+Ceník (e-shop + B2B + obrázky + sklad z Pohody) se stahuje sám každý den v 6:00 a po prvním
+startu nové verze hned, pokud dnes ještě neproběhl. Stav je v aplikaci v Synchronizaci.
+Do Pohody se při tom nic nezapisuje.
 
 Ostatní klíče nech beze změny. Zkontroluj, že soubor nemá BOM a že ho pak nikdo necommitne.
 

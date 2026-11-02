@@ -158,6 +158,60 @@ async function fetchPohodaStockRows() {
 	return fetchPohodaStockRowsFromXml(raw);
 }
 
+/** Reads ONE stock card from Pohoda by product code (read-only), null when not found */
+export async function fetchPohodaCard(code: string) {
+	const xml = envelope(
+		'stk1',
+		`<lStk:listStockRequest version="2.0" stockVersion="2.0"><lStk:requestStock><ftr:filter><ftr:code>${esc(code)}</ftr:code></ftr:filter></lStk:requestStock></lStk:listStockRequest>`
+	);
+	const { raw } = await pohodaRequest(xml);
+	// the code filter is a "contains" match in some versions, so pick the exact code
+	return (await fetchPohodaStockRowsFromXml(raw)).find((r) => r.code === code) ?? null;
+}
+
+/**
+ * Live check of one card when it is scanned: refreshes stock, reservations and prices in the local DB.
+ * The EAN is NOT overwritten here (that would hide a change made by someone else); it is returned so
+ * the caller can warn when it differs from what we expect.
+ */
+export async function refreshProductFromPohoda(code: string) {
+	const card = await fetchPohodaCard(code);
+	if (!card) return null;
+	await db
+		.update(products)
+		.set({
+			name: card.name,
+			purchasingPrice: card.purchasingPrice,
+			weightedPurchasePrice: card.weightedPurchasePrice,
+			sellingPrice: card.sellingPrice,
+			vatRate: card.vatRate,
+			stockQuantity: card.stockQuantity,
+			reservedQuantity: card.reservedQuantity,
+			updatedAt: new Date()
+		})
+		.where(eq(products.pohodaId, card.pohodaId));
+	return card;
+}
+
+/**
+ * Writes ONLY the selling price (without VAT) to one stock card. Tested on the test Pohoda: besides the
+ * price, Pohoda only recalculates the "Sleva 1" level (−2 % of the price); VO / VO VIP / FIT + TRE,
+ * purchase prices, EAN and everything else stay untouched. Reads the card back to confirm.
+ */
+export async function writeSellingPrice(pohodaId: number, code: string, priceWithoutVat: number) {
+	if (!(priceWithoutVat > 0)) throw new Error('Neplatná cena');
+	const price = priceWithoutVat.toFixed(2);
+	const xml = envelope(
+		'price',
+		`<stk:stock version="2.0"><stk:actionType><stk:update><ftr:filter><ftr:id>${pohodaId}</ftr:id></ftr:filter></stk:update></stk:actionType><stk:stockHeader><stk:sellingPrice>${price}</stk:sellingPrice></stk:stockHeader></stk:stock>`
+	);
+	await pohodaRequest(xml);
+	const card = await refreshProductFromPohoda(code);
+	if (!card || Math.abs(card.sellingPrice - Number(price)) > 0.005)
+		throw new Error(`Pohoda zápis potvrdila, ale karta má cenu ${card?.sellingPrice ?? '?'} místo ${price}`);
+	return card;
+}
+
 export type StockDiffItem = {
 	code: string;
 	name: string;
