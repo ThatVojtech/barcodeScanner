@@ -64,7 +64,10 @@
 		if (!t) return [];
 		const buy = buyPrice.value;
 		const moc = Number(t.moc?.without_vat || 0);
-		return (['moc', 'silver', 'gold', 'plat'] as const).map((k) => {
+		return (['moc', 'standard', 'silver', 'gold', 'plat'] as const)
+			// Standard only exists when B2B sends it (no fallback to MoC like the other tiers)
+			.filter((k) => k !== 'standard' || Number(t.standard?.without_vat || 0) > 0)
+			.map((k) => {
 			const noVat = Number(t[k]?.without_vat || 0);
 			const withVat = Number(t[k]?.with_vat || 0);
 			const margin = buy > 0 && noVat > 0 ? ((noVat - buy) / noVat) * 100 : null;

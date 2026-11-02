@@ -1,12 +1,13 @@
 <script lang="ts">
-	// Small "Kontrola EANů ▾" dropdown linking the EAN check pages.
+	// Small "Kontroly ▾" dropdown linking the data check pages (EANs, purchase prices).
 	let { current = '' }: { current?: string } = $props();
 	let open = $state(false);
 	let root: HTMLDivElement;
 
 	const items = [
 		{ href: '/missing-ean', label: 'Bez EANu' },
-		{ href: '/suspicious-ean', label: 'Podezřelé EANy' }
+		{ href: '/suspicious-ean', label: 'Podezřelé EANy' },
+		{ href: '/suspicious-price', label: 'Podezřelé nákupky' }
 	];
 </script>
 
@@ -22,7 +23,7 @@
 		class="rounded-lg bg-amber-600 px-2 py-1 text-[11px] font-black text-black"
 		onclick={() => (open = !open)}
 	>
-		Kontrola EANů ▾
+		Kontroly ▾
 	</button>
 	{#if open}
 		<div class="absolute top-full right-0 z-40 mt-1 w-40 overflow-hidden rounded-lg border border-gray-700 bg-gray-900 shadow-2xl">

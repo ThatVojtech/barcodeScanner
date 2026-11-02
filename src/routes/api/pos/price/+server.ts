@@ -85,6 +85,11 @@ export const GET = async ({ url }) => {
 					without_vat: mocNoVat,
 					label: 'MoC (Doporučená)'
 				},
+				standard: {
+					with_vat: Number(medusa?.standard?.with_vat ?? medusa?.prices?.standard?.with_vat ?? 0),
+					without_vat: Number(medusa?.standard?.without_vat ?? medusa?.prices?.standard?.without_vat ?? 0),
+					label: String(medusa?.standard?.label || 'Standard')
+				},
 				silver: {
 					with_vat: Number(medusa?.silver?.with_vat ?? medusa?.prices?.silver?.with_vat ?? 0) || mocWithVat,
 					without_vat: Number(medusa?.silver?.without_vat ?? medusa?.prices?.silver?.without_vat ?? 0) || mocNoVat,
