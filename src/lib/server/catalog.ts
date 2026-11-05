@@ -90,6 +90,9 @@ type FeedItem = {
 	ean: string;
 	imageUrl: string;
 	visible: boolean;
+	groupId: string | null;
+	groupName: string | null;
+	variantLabel: string | null;
 };
 
 /** Parses the Shoptet "productsComplete" feed: one row per variant (or per product without variants) */
@@ -101,6 +104,7 @@ export function parseShoptetFeed(xml: string): FeedItem[] {
 			.replace(/<FLAGS>[\s\S]*?<\/FLAGS>/g, '')
 			.replace(/<(SHORT_)?DESCRIPTION>[\s\S]*?<\/(SHORT_)?DESCRIPTION>/g, '');
 		const name = tag(item, 'NAME');
+		const groupId = item.match(/^<SHOPITEM[^>]*\bid="([^"]+)"/)?.[1] ?? null;
 		const firstImg = decode(item.match(/<IMAGE[^>]*>([^<]+)<\/IMAGE>/)?.[1] ?? '');
 		const variants = [...item.matchAll(/<VARIANT[ >][\s\S]*?<\/VARIANT>/g)].map((v) => v[0]);
 		const units = variants.length ? variants : [item.replace(/<VARIANTS>[\s\S]*<\/VARIANTS>/, '')];
@@ -116,7 +120,10 @@ export function parseShoptetFeed(xml: string): FeedItem[] {
 				vatRate: Number(tag(u, 'VAT')) || 0,
 				ean: tag(u, 'EAN'),
 				imageUrl: tag(u, 'IMAGE_REF') || firstImg,
-				visible: tag(u, 'VISIBLE') !== '0'
+				visible: tag(u, 'VISIBLE') !== '0',
+				groupId,
+				groupName: name || null,
+				variantLabel: params.length ? params.join(', ') : null
 			});
 		}
 	}
@@ -164,6 +171,9 @@ async function syncShopFeed(status: CatalogStatus) {
 						imageUrl: sql.raw('excluded.image_url'),
 						imageFile: sql.raw('excluded.image_file'),
 						visible: sql.raw('excluded.visible'),
+						groupId: sql.raw('excluded.group_id'),
+						groupName: sql.raw('excluded.group_name'),
+						variantLabel: sql.raw('excluded.variant_label'),
 						updatedAt: now
 					}
 				});
@@ -343,16 +353,31 @@ export function runCatalogSync(): Promise<CatalogStatus> {
 }
 
 /** Every day at 6:00 (Prague); also right after start when today's run is missing and it's past 6 */
+/** e-shop items exist but none knows its product group (feed downloaded by an older version) */
+let groupsChecked = false;
+async function groupsMissing() {
+	if (groupsChecked) return false;
+	const [r] = await db
+		.select({ all: sql<number>`count(*)::int`, grouped: sql<number>`count(${shopItems.groupId})::int` })
+		.from(shopItems);
+	groupsChecked = true; // one attempt per server start; otherwise the normal 6:00 run fills them
+	return r.all > 0 && r.grouped === 0;
+}
+
 export function startCatalogSchedule() {
 	const g = globalThis as unknown as { __wmsCatalogTimer?: ReturnType<typeof setInterval> };
 	if (g.__wmsCatalogTimer) return;
 	const tick = async () => {
 		try {
-			if (running || pragueHour() < RUN_HOUR) return;
-			const s = await readStatus();
-			if (s.date === pragueDate()) return;
-			// a run that started less than 2 h ago and never finished (server restarted mid-run) is retried later
-			if (s.startedAt && !s.finishedAt && Date.now() - Date.parse(s.startedAt) < 2 * 3600e3) return;
+			if (running) return;
+			// right after the update that added product groups: fill them in once, without waiting for 6:00
+			if (!(await groupsMissing())) {
+				if (pragueHour() < RUN_HOUR) return;
+				const s = await readStatus();
+				if (s.date === pragueDate()) return;
+				// a run that started less than 2 h ago and never finished (server restarted mid-run) is retried later
+				if (s.startedAt && !s.finishedAt && Date.now() - Date.parse(s.startedAt) < 2 * 3600e3) return;
+			}
 			await runCatalogSync();
 		} catch (e) {
 			console.warn('[catalog] failed:', (e as Error).message);

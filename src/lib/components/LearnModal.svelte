@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ProductFinder from './ProductFinder.svelte';
 	type P = { id: number; code: string; name: string; stockQuantity?: number };
 	let {
 		code,
@@ -8,24 +9,11 @@
 	}: { code: string; candidates?: P[]; onsaved: () => void; oncancel: () => void } = $props();
 
 	let q = $state('');
-	let results = $state<P[]>([]);
 	let selected = $state<P | null>(null);
 	let multiplier = $state(1);
 	let label = $state('');
 	let err = $state('');
 	let saving = $state(false);
-	let timer: ReturnType<typeof setTimeout>;
-
-	const list = $derived(q.trim() ? results : candidates);
-
-	$effect(() => {
-		const s = q.trim();
-		clearTimeout(timer);
-		if (!s) return;
-		timer = setTimeout(async () => {
-			results = await (await fetch(`/api/products/search?q=${encodeURIComponent(s)}`)).json();
-		}, 250);
-	});
 
 	async function save() {
 		if (!selected) return;
@@ -48,15 +36,21 @@
 
 	{#if !selected}
 		<!-- svelte-ignore a11y_autofocus -->
-		<input class="inp" placeholder="Hledat název / kód…" bind:value={q} autofocus />
-		<div class="flex flex-col gap-1">
-			{#each list as p}
-				<button class="rounded bg-gray-800 p-2 text-left" onclick={() => (selected = p)}>
-					<div class="font-bold">{p.name}</div>
-					<div class="text-sm text-gray-400">{p.code}</div>
-				</button>
-			{/each}
-		</div>
+		<input class="inp" placeholder="Hledat název / kód (např. kevin mass)…" bind:value={q} autofocus />
+		{#if !q.trim() && candidates.length}
+			<div class="flex flex-col gap-1">
+				{#each candidates as p}
+					<button class="rounded bg-gray-800 p-2 text-left" onclick={() => (selected = p)}>
+						<div class="font-bold">{p.name}</div>
+						<div class="text-sm text-gray-400">{p.code}</div>
+					</button>
+				{/each}
+			</div>
+		{:else}
+			<div class="rounded-lg bg-gray-900">
+				<ProductFinder query={q} onpick={(p) => (selected = p)} />
+			</div>
+		{/if}
 	{:else}
 		<div class="rounded bg-gray-800 p-2">
 			<div class="font-bold">{selected.name}</div>

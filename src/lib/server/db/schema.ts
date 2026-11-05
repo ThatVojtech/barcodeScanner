@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, boolean, real, doublePrecision } from 'drizzle-orm/pg-core';
+import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, uniqueIndex, boolean, real, doublePrecision } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 export const orderStatus = pgEnum('order_status', ['PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA']);
@@ -41,6 +41,11 @@ export const shopItems = pgTable('shop_items', {
 	// file name in IMAGE_DIR, set once the image is downloaded; reset when imageUrl changes
 	imageFile: varchar('image_file', { length: 160 }),
 	visible: boolean('visible').notNull().default(true),
+	/** Shoptet product (SHOPITEM id) this variant belongs to, e.g. "Anabolic Mass - 3000 g" */
+	groupId: varchar('group_id', { length: 32 }),
+	groupName: text('group_name'),
+	/** variant parameters only, e.g. "Čokoláda" (null for products without variants) */
+	variantLabel: text('variant_label'),
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
@@ -147,6 +152,49 @@ export const receivingQueue = pgTable('receiving_queue', {
 	/** the last send got no answer – check Pohoda before sending again */
 	uncertain: boolean('uncertain').notNull().default(false),
 	lastError: text('last_error'),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+/** Příjemka being scanned on the server, shared by all scanners until it is finished */
+export const receivingDrafts = pgTable('receiving_drafts', {
+	id: serial('id').primaryKey(),
+	partnerName: text('partner_name').notNull().default(''),
+	note: text('note'),
+	/** open | done | cancelled */
+	status: varchar('status', { length: 16 }).notNull().default('open'),
+	/** receiving_queue row created when finished */
+	queueId: integer('queue_id'),
+	createdBy: text('created_by'),
+	finishedBy: text('finished_by'),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	updatedAt: timestamp('updated_at').notNull().defaultNow(),
+	finishedAt: timestamp('finished_at')
+});
+
+export const receivingDraftItems = pgTable(
+	'receiving_draft_items',
+	{
+		id: serial('id').primaryKey(),
+		draftId: integer('draft_id').notNull(),
+		productId: integer('product_id').notNull(),
+		code: varchar('code', { length: 64 }).notNull(),
+		name: text('name').notNull(),
+		qty: integer('qty').notNull().default(0),
+		lastMultiplier: integer('last_multiplier').notNull().default(1),
+		purchasingPrice: real('purchasing_price').notNull().default(0),
+		vatRate: integer('vat_rate').notNull().default(12),
+		/** name of the operator who changed the line last */
+		lastBy: text('last_by'),
+		createdAt: timestamp('created_at').notNull().defaultNow(),
+		updatedAt: timestamp('updated_at').notNull().defaultNow()
+	},
+	(t) => [uniqueIndex('receiving_draft_items_line_idx').on(t.draftId, t.code)]
+);
+
+/** Ids of changes already applied, so a change re-sent after a network drop is not counted twice */
+export const receivingDraftOps = pgTable('receiving_draft_ops', {
+	opId: varchar('op_id', { length: 64 }).primaryKey(),
+	draftId: integer('draft_id').notNull(),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 

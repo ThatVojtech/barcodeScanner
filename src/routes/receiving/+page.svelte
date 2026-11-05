@@ -1,68 +1,324 @@
 <script lang="ts">
+	/**
+	 * Příjemka shared by all scanners. It lives on the server (nothing goes to Pohoda) until "Dokončit":
+	 * then it becomes a příjemka in the queue, sent to Pohoda from Synchronizace.
+	 * Every scan is sent as a change (+n) with a unique id; unsent changes wait in this scanner's
+	 * storage and are re-sent, so nothing is lost when the app is closed or the Wi-Fi drops.
+	 */
 	import { goto } from '$app/navigation';
-	import { browser } from '$app/environment';
 	import { onMount } from 'svelte';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
+	import { rememberRecent } from '$lib/recent';
 	import LearnModal from '$lib/components/LearnModal.svelte';
+	import ProductFinder, { type PickedProduct } from '$lib/components/ProductFinder.svelte';
 
-	type RecItem = {
+	type Line = {
 		productId: number;
 		code: string;
 		name: string;
 		qty: number;
 		lastMultiplier: number;
-		purchasingPrice: number;
-		vatRate: number;
+		lastBy: string | null;
+		pending?: boolean;
 	};
+	type Draft = { id: number; partnerName: string; note: string | null; status: string; createdBy: string | null };
+	type DraftSummary = {
+		id: number;
+		partnerName: string;
+		note: string | null;
+		createdBy: string | null;
+		updatedAt: string;
+		lines: number;
+		pcs: number;
+	};
+	type Op =
+		| { opId: string; type: 'add'; productId: number; code: string; name: string; qty: number; multiplier: number }
+		| { opId: string; type: 'set'; productId: number; code: string; name: string; qty: number }
+		| { opId: string; type: 'meta'; partnerName?: string; note?: string | null };
 	type Partner = { id: number; name: string; ico?: string | null; city?: string | null };
-	type SearchProduct = { id: number; code: string; name: string; stockQuantity: number };
 
-	const DRAFT_KEY = 'wms_receiving_draft_v1';
+	const OLD_DRAFT_KEY = 'wms_receiving_draft_v1'; // single-scanner draft of older versions
+	const CURRENT_KEY = 'wms_receiving_current';
+	const pendingKey = (id: number) => `wms_receiving_pending_${id}`;
 
-	let partnerName = $state('');
-	let note = $state('');
-	let items = $state<RecItem[]>([]);
+	// ---------- state
+
+	let draftId = $state<number | null>(null);
+	let draft = $state<Draft | null>(null);
+	let serverLines = $state<Line[]>([]);
+	let pending = $state<Op[]>([]);
+	let drafts = $state<DraftSummary[]>([]);
+	let listLoaded = $state(false);
+
+	let netState = $state<'ok' | 'offline' | 'login'>('ok');
 	let selectedCode = $state('');
 	let lastMsg = $state('');
-	let submitting = $state(false);
 	let doneBanner = $state('');
+	let busy = $state(false);
+	let confirmAction = $state<'finish' | 'cancel' | null>(null);
 
-	// Partner picker modal / dropdown
 	let showPartnerPicker = $state(false);
 	let partnerQuery = $state('');
 	let partnerResults = $state<Partner[]>([]);
 	let partnerTimer: ReturnType<typeof setTimeout>;
 
-	// Product search
 	let prodQuery = $state('');
-	let prodSuggestions = $state<SearchProduct[]>([]);
-	let prodTimer: ReturnType<typeof setTimeout>;
+	let finderOpen = $state(false);
 
-	// Quantity modal & LearnModal
 	let qtyModalCode = $state<string | null>(null);
 	let qtyDraft = $state<number>(1);
 	let learningBarcode = $state('');
 
-	const totalPcs = $derived(items.reduce((s, i) => s + i.qty, 0));
+	// ---------- view = server state + changes not confirmed yet
 
-	function saveDraft() {
-		if (!browser) return;
-		localStorage.setItem(DRAFT_KEY, JSON.stringify({ partnerName, note, items }));
+	const lines = $derived.by(() => {
+		const map = new Map<string, Line>(serverLines.map((l) => [l.code, { ...l }]));
+		const order = serverLines.map((l) => l.code);
+		for (const o of pending) {
+			if (o.type === 'meta') continue;
+			const cur = map.get(o.code);
+			if (o.type === 'add') {
+				if (cur) {
+					cur.qty += o.qty;
+					cur.pending = true;
+					if (o.qty > 0) cur.lastMultiplier = o.multiplier;
+					if (cur.qty <= 0) map.delete(o.code);
+				} else if (o.qty > 0) {
+					map.set(o.code, { productId: o.productId, code: o.code, name: o.name, qty: o.qty, lastMultiplier: o.multiplier, lastBy: null, pending: true });
+					order.unshift(o.code);
+				}
+			} else if (o.qty <= 0) {
+				map.delete(o.code);
+			} else if (cur) {
+				cur.qty = o.qty;
+				cur.pending = true;
+			} else {
+				map.set(o.code, { productId: o.productId, code: o.code, name: o.name, qty: o.qty, lastMultiplier: 1, lastBy: null, pending: true });
+				order.unshift(o.code);
+			}
+		}
+		return [...new Set(order)].filter((c) => map.has(c)).map((c) => map.get(c)!);
+	});
+	const meta = $derived.by(() => {
+		let partnerName = draft?.partnerName ?? '';
+		let note = draft?.note ?? '';
+		for (const o of pending) {
+			if (o.type !== 'meta') continue;
+			if (o.partnerName !== undefined) partnerName = o.partnerName;
+			if (o.note !== undefined) note = o.note ?? '';
+		}
+		return { partnerName, note };
+	});
+	const totalPcs = $derived(lines.reduce((s, l) => s + l.qty, 0));
+
+	// ---------- local storage
+
+	function store(key: string, value: unknown) {
+		try {
+			if (value === null) localStorage.removeItem(key);
+			else localStorage.setItem(key, JSON.stringify(value));
+		} catch {}
+	}
+	function read<T>(key: string, fallback: T): T {
+		try {
+			const raw = localStorage.getItem(key);
+			return raw ? (JSON.parse(raw) as T) : fallback;
+		} catch {
+			return fallback;
+		}
+	}
+
+	let opCounter = 0;
+	const newOpId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${++opCounter}`;
+
+	function queue(op: Op) {
+		if (draftId === null) return;
+		pending = [...pending, op];
+		store(pendingKey(draftId), pending);
+		flush();
+	}
+
+	// ---------- server sync
+
+	let sending = false;
+	let epoch = 0; // bumped on every send, so an older refresh can't overwrite newer state
+
+	function applyServer(r: { draft: Draft; items: Line[] }) {
+		draft = r.draft;
+		serverLines = r.items;
+		if (r.draft.status !== 'open') closedByOther(r.draft.status);
+	}
+
+	function closedByOther(status: string) {
+		const lost = pending.filter((o) => o.type !== 'meta').length;
+		const id = draftId;
+		leaveDraft();
+		if (id !== null) store(pendingKey(id), null);
+		const what = status === 'done' ? 'dokončená' : 'zrušená';
+		if (lost) error(`Příjemka už je ${what} – ${lost} posledních pípnutí se do ní nepřeneslo!`);
+		else doneBanner = `Příjemka #${id} už je ${what}.`;
+		loadDrafts();
+	}
+
+	async function handleFail(res: Response | null) {
+		if (!res) return (netState = 'offline');
+		if (res.status === 401) return (netState = 'login');
+		const r = await res.json().catch(() => ({}));
+		if (res.status === 409) return closedByOther(String(r.error || '').includes('dokon') ? 'done' : 'cancelled');
+		if (res.status === 404) {
+			const id = draftId;
+			leaveDraft();
+			if (id !== null) store(pendingKey(id), null);
+			error('Příjemka nenalezena');
+			loadDrafts();
+			return;
+		}
+		netState = 'offline';
+	}
+
+	async function flush() {
+		if (sending || draftId === null || !pending.length) return;
+		sending = true;
+		epoch++;
+		const id = draftId;
+		const batch = pending.slice(0, 200);
+		try {
+			const res = await fetch(`/api/receiving/drafts/${id}/ops`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ ops: batch })
+			}).catch(() => null);
+			if (draftId !== id) return;
+			if (!res?.ok) return void (await handleFail(res));
+			const r = await res.json();
+			const sent = new Set(batch.map((o) => o.opId));
+			pending = pending.filter((o) => !sent.has(o.opId));
+			store(pendingKey(id), pending.length ? pending : null);
+			netState = 'ok';
+			applyServer(r);
+		} finally {
+			sending = false;
+		}
+		if (pending.length && netState === 'ok') flush();
+	}
+
+	async function refresh() {
+		if (draftId === null || sending) return;
+		const id = draftId;
+		const myEpoch = epoch;
+		const res = await fetch(`/api/receiving/drafts/${id}`).catch(() => null);
+		if (draftId !== id || myEpoch !== epoch || sending) return;
+		if (!res?.ok) return void (await handleFail(res));
+		netState = 'ok';
+		applyServer(await res.json());
+	}
+
+	async function loadDrafts() {
+		try {
+			const r = await (await fetch('/api/receiving/drafts')).json();
+			drafts = Array.isArray(r) ? r : [];
+		} catch {}
+		listLoaded = true;
+	}
+
+	function tick() {
+		if (document.visibilityState === 'hidden') return;
+		if (draftId === null) loadDrafts();
+		else if (pending.length) flush();
+		else refresh();
+	}
+
+	// ---------- open / create / leave
+
+	function openDraft(id: number) {
+		draftId = id;
+		draft = null;
+		serverLines = [];
+		pending = read<Op[]>(pendingKey(id), []);
+		selectedCode = '';
+		lastMsg = '';
+		doneBanner = '';
+		store(CURRENT_KEY, id);
+		if (pending.length) flush();
+		else refresh();
+	}
+
+	function leaveDraft() {
+		draftId = null;
+		draft = null;
+		serverLines = [];
+		pending = [];
+		finderOpen = false;
+		prodQuery = '';
+		store(CURRENT_KEY, null);
+	}
+
+	async function createDraft(init: { partnerName?: string; note?: string | null } = {}) {
+		const res = await fetch('/api/receiving/drafts', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(init)
+		}).catch(() => null);
+		if (!res?.ok) {
+			if (res?.status === 401) error('Nejdřív se přihlas PINem');
+			else error('Server nedostupný – příjemku nejde založit');
+			return null;
+		}
+		const r = await res.json();
+		return r.draft as Draft;
+	}
+
+	async function newDraft() {
+		if (busy) return;
+		busy = true;
+		try {
+			const d = await createDraft();
+			if (!d) return;
+			openDraft(d.id);
+			partnerQuery = '';
+			showPartnerPicker = true;
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** A příjemka started on this scanner by an older app version moves to the server once */
+	async function migrateOldDraft() {
+		const old = read<{ partnerName?: string; note?: string; items?: { productId: number; code: string; name: string; qty: number }[] } | null>(
+			OLD_DRAFT_KEY,
+			null
+		);
+		const items = (old?.items ?? []).filter((i) => i && i.productId > 0 && i.qty > 0);
+		if (!items.length) {
+			store(OLD_DRAFT_KEY, null);
+			return null;
+		}
+		const d = await createDraft({ partnerName: old?.partnerName ?? '', note: old?.note ?? null });
+		if (!d) return null; // try again next time
+		const ops: Op[] = items.map((i) => ({ opId: newOpId(), type: 'add', productId: i.productId, code: i.code, name: i.name, qty: i.qty, multiplier: 1 }));
+		store(pendingKey(d.id), ops);
+		store(OLD_DRAFT_KEY, null);
+		return d.id;
 	}
 
 	onMount(() => {
-		try {
-			const raw = localStorage.getItem(DRAFT_KEY);
-			if (raw) {
-				const d = JSON.parse(raw);
-				partnerName = d.partnerName || '';
-				note = d.note || '';
-				items = Array.isArray(d.items) ? d.items : [];
-			}
-		} catch {}
-		loadPartners('');
+		(async () => {
+			const migrated = await migrateOldDraft();
+			const current = migrated ?? read<number | null>(CURRENT_KEY, null);
+			if (current) openDraft(current);
+			else loadDrafts();
+		})();
+		const id = setInterval(tick, 2500);
+		const onVis = () => document.visibilityState === 'visible' && tick();
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			clearInterval(id);
+			document.removeEventListener('visibilitychange', onVis);
+		};
 	});
+
+	// ---------- partners
 
 	async function loadPartners(q: string) {
 		try {
@@ -71,35 +327,38 @@
 			partnerResults = [];
 		}
 	}
-
 	$effect(() => {
+		if (!showPartnerPicker) return;
 		const q = partnerQuery.trim();
 		clearTimeout(partnerTimer);
 		partnerTimer = setTimeout(() => loadPartners(q), 150);
 	});
+	function setPartner(name: string) {
+		queue({ opId: newOpId(), type: 'meta', partnerName: name.trim() });
+		showPartnerPicker = false;
+	}
 
-	$effect(() => {
-		const s = prodQuery.trim();
-		clearTimeout(prodTimer);
-		if (s.length < 2 || /^\d{8,}$/.test(s)) {
-			prodSuggestions = [];
-			return;
-		}
-		prodTimer = setTimeout(async () => {
-			try {
-				prodSuggestions = await (await fetch(`/api/products/search?q=${encodeURIComponent(s)}`)).json();
-			} catch {
-				prodSuggestions = [];
-			}
-		}, 200);
-	});
+	// ---------- scanning / adding
 
-	async function scanOrAdd(rawCode: string, forceAddQty?: number) {
+	function addLine(p: { id: number; code: string; name: string }, qty: number, multiplier = 1) {
+		queue({ opId: newOpId(), type: 'add', productId: p.id, code: p.code, name: p.name, qty, multiplier });
+		rememberRecent(p.code);
+		selectedCode = p.code;
+		lastMsg = `+${qty} ks · ${p.name}`;
+		doneBanner = '';
+		ok();
+	}
+
+	async function scanOrAdd(rawCode: string) {
 		const code = rawCode.trim();
 		if (!code) return;
-		prodSuggestions = [];
 		prodQuery = '';
-		doneBanner = '';
+		finderOpen = false;
+		if (draftId === null) {
+			buzz();
+			error('Nejdřív otevři nebo založ příjemku');
+			return;
+		}
 		try {
 			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(code)}`)).json();
 			if (!r.found) {
@@ -107,296 +366,328 @@
 				learningBarcode = code;
 				return;
 			}
-			const p = r.product;
 			const mult = r.barcode?.multiplier ?? 1;
-			const addQty = forceAddQty ?? mult;
-
-			const existing = items.find((i) => i.code === p.code);
-			if (existing) {
-				existing.qty += addQty;
-				existing.lastMultiplier = mult;
-			} else {
-				items.unshift({
-					productId: p.id,
-					code: p.code,
-					name: p.name,
-					qty: addQty,
-					lastMultiplier: mult,
-					purchasingPrice: Number(p.purchasingPrice || 0),
-					vatRate: Number(p.vatRate ?? 12)
-				});
-			}
-			selectedCode = p.code;
-			lastMsg = `+${addQty} ks · ${p.name}`;
-			saveDraft();
-			ok();
+			addLine(r.product, mult, mult);
 		} catch (e) {
-			error('Chyba: ' + (e as Error).message);
+			error('Server nedostupný – pípnutí se neuložilo, zkus znovu');
 		}
 	}
 
-	function changeQty(code: string, delta: number) {
-		const idx = items.findIndex((i) => i.code === code);
-		if (idx === -1) return;
-		const next = items[idx].qty + delta;
-		if (next <= 0) {
-			items.splice(idx, 1);
-		} else {
-			items[idx].qty = next;
-		}
-		saveDraft();
+	function picked(p: PickedProduct) {
+		prodQuery = '';
+		finderOpen = false;
+		addLine(p, 1);
+	}
+
+	function changeQty(l: Line, delta: number) {
+		queue({ opId: newOpId(), type: 'add', productId: l.productId, code: l.code, name: l.name, qty: delta, multiplier: l.lastMultiplier });
 	}
 
 	function openQtyModal(code: string) {
-		const it = items.find((i) => i.code === code);
-		if (!it) return;
+		const l = lines.find((i) => i.code === code);
+		if (!l) return;
 		qtyModalCode = code;
-		qtyDraft = it.qty;
+		qtyDraft = l.qty;
 	}
 
 	function saveQtyModal(e: Event) {
 		e.preventDefault();
-		const it = items.find((i) => i.code === qtyModalCode);
-		const n = Math.trunc(Number(qtyDraft));
-		if (it) {
-			if (n <= 0) items = items.filter((i) => i.code !== it.code);
-			else it.qty = n;
-			saveDraft();
-		}
+		const l = lines.find((i) => i.code === qtyModalCode);
+		const n = Math.max(0, Math.trunc(Number(qtyDraft) || 0));
+		if (l) queue({ opId: newOpId(), type: 'set', productId: l.productId, code: l.code, name: l.name, qty: n });
 		qtyModalCode = null;
 	}
 
-	async function finishReceiving() {
-		if (submitting || items.length === 0) return;
-		if (!partnerName.trim()) {
+	// ---------- finish / cancel
+
+	async function finish() {
+		if (busy || draftId === null) return;
+		if (!meta.partnerName.trim()) {
+			confirmAction = null;
+			partnerQuery = '';
 			showPartnerPicker = true;
 			return;
 		}
-		submitting = true;
+		busy = true;
+		const id = draftId;
 		try {
-			const res = await fetch('/api/receiving', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					partnerName: partnerName.trim(),
-					note: note.trim() || null,
-					items
-				})
-			});
-			const r = await res.json();
-			if (!r.ok) {
-				error(r.error);
+			await flush();
+			if (pending.length) {
+				error('Nepodařilo se odeslat všechna pípnutí na server – zkontroluj Wi-Fi a zkus znovu');
 				return;
 			}
-			doneBanner = r.queued
-				? `⏳ Příjemka uložena do fronty (#${r.queueId}) – docvakneš ji v Pohodě po synchronizaci`
-				: `✔ Příjemka ${r.producedNumber || r.producedId || 'OK'} zapsána do Pohody!`;
-			items = [];
-			note = '';
-			lastMsg = '';
-			saveDraft();
+			const res = await fetch(`/api/receiving/drafts/${id}/finish`, { method: 'POST' }).catch(() => null);
+			const r = res ? await res.json().catch(() => ({})) : {};
+			if (!res?.ok || !r.ok) {
+				if (res?.status === 401) netState = 'login';
+				error(r.error || 'Server nedostupný – zkus znovu');
+				return;
+			}
+			leaveDraft();
+			store(pendingKey(id), null);
+			doneBanner = `✔ Příjemka uložena do fronty (#${r.queueId}) – do Pohody ji pošleš v Synchronizaci`;
 			ok();
-		} catch (e) {
-			error('Chyba: ' + (e as Error).message);
+			loadDrafts();
 		} finally {
-			submitting = false;
+			busy = false;
+			confirmAction = null;
+		}
+	}
+
+	async function cancel() {
+		if (busy || draftId === null) return;
+		busy = true;
+		const id = draftId;
+		try {
+			const res = await fetch(`/api/receiving/drafts/${id}`, { method: 'DELETE' }).catch(() => null);
+			const r = res ? await res.json().catch(() => ({})) : {};
+			if (!res?.ok || !r.ok) {
+				error(r.error || 'Server nedostupný – zkus znovu');
+				return;
+			}
+			leaveDraft();
+			store(pendingKey(id), null);
+			doneBanner = `Příjemka #${id} zrušena`;
+			loadDrafts();
+		} finally {
+			busy = false;
+			confirmAction = null;
 		}
 	}
 
 	useBarcodeScanner({
 		onScan: (c) => scanOrAdd(c),
-		enabled: () => !showPartnerPicker && !qtyModalCode && !learningBarcode,
+		enabled: () => !showPartnerPicker && !qtyModalCode && !learningBarcode && !confirmAction,
 		onKey: (k) => {
 			if (k === '*' && selectedCode) openQtyModal(selectedCode);
-			else if (k === '0' && items.length === 0) goto('/');
+			else if (k === '0') {
+				if (draftId !== null) {
+					leaveDraft();
+					loadDrafts();
+				} else goto('/');
+			}
 		}
 	});
+
+	const ago = (iso: string) => {
+		const min = Math.round((Date.now() - Date.parse(iso)) / 60000);
+		if (min < 1) return 'právě teď';
+		if (min < 60) return `před ${min} min`;
+		const h = Math.round(min / 60);
+		return h < 24 ? `před ${h} h` : `před ${Math.round(h / 24)} dny`;
+	};
 </script>
 
-<div class="flex h-dvh flex-col bg-black">
-	<!-- Top header + Partner & Note selector -->
-	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
-		<div class="flex items-center gap-1.5">
+{#if draftId === null}
+	<!-- ===== List of open příjemky ===== -->
+	<div class="flex h-dvh flex-col bg-black">
+		<div class="flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
-			<h1 class="flex-1 text-base font-black">Nová příjemka</h1>
-			{#if items.length > 0}
+			<h1 class="flex-1 text-base font-black">Příjemky</h1>
+		</div>
+
+		<div class="flex flex-1 flex-col gap-1.5 overflow-auto p-2">
+			{#if doneBanner}
+				<div class="rounded-lg bg-emerald-950/90 p-3 text-xs font-bold text-emerald-300 ring-1 ring-emerald-500/40">{doneBanner}</div>
+			{/if}
+
+			<button type="button" class="btn bg-amber-500 py-3 text-base font-black text-black disabled:opacity-50" disabled={busy} onclick={newDraft}>
+				+ Nová příjemka
+			</button>
+
+			<div class="mt-2 text-[11px] font-bold tracking-wide text-gray-400 uppercase">Rozpracované – můžete pípat i víc lidí najednou</div>
+			{#each drafts as d (d.id)}
+				<button type="button" class="flex items-center gap-2 rounded-lg border border-gray-800 bg-gray-900 px-3 py-2.5 text-left active:bg-gray-800" onclick={() => openDraft(d.id)}>
+					<div class="min-w-0 flex-1">
+						<div class="truncate text-sm font-black text-white">{d.partnerName || 'Bez dodavatele'}</div>
+						<div class="text-[10px] text-gray-400">
+							#{d.id}{d.note ? ` · ${d.note}` : ''} · {d.createdBy ?? '?'} · {ago(d.updatedAt)}
+						</div>
+					</div>
+					<div class="text-right">
+						<div class="text-sm font-black text-amber-300">{d.pcs} ks</div>
+						<div class="text-[10px] text-gray-400">{d.lines} pol.</div>
+					</div>
+				</button>
+			{:else}
+				<div class="p-4 text-center text-xs text-gray-500">{listLoaded ? 'Žádná rozpracovaná příjemka' : 'Načítám…'}</div>
+			{/each}
+		</div>
+	</div>
+{:else}
+	<!-- ===== One shared příjemka ===== -->
+	<div class="flex h-dvh flex-col bg-black">
+		<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
+			<div class="flex items-center gap-1.5">
 				<button
 					type="button"
-					class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300"
-					onclick={() => confirm('Vymazat rozepsanou příjemku?') && ((items = []), (lastMsg = ''), saveDraft())}
+					class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black"
+					onclick={() => {
+						leaveDraft();
+						loadDrafts();
+					}}>←</button
 				>
-					✕ Smazat
-				</button>
-			{/if}
-		</div>
+				<h1 class="flex-1 text-base font-black">Příjemka #{draftId}</h1>
+				{#if netState === 'offline'}
+					<span class="rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">offline · {pending.length} čeká</span>
+				{:else if netState === 'login'}
+					<span class="rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">přihlas se · {pending.length} čeká</span>
+				{:else if pending.length}
+					<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">ukládám…</span>
+				{:else}
+					<span class="rounded bg-emerald-950 px-1.5 py-0.5 text-[10px] text-emerald-300">✓ uloženo</span>
+				{/if}
+				<button type="button" class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300" onclick={() => (confirmAction = 'cancel')}>✕</button>
+			</div>
 
-		<!-- Partner button + optional delivery note number -->
-		<div class="flex gap-1.5">
-			<button
-				type="button"
-				class="flex flex-1 items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-bold {partnerName
-					? 'border-amber-500/50 bg-gray-900 text-amber-300'
-					: 'border-gray-700 bg-gray-900 text-gray-400'}"
-				onclick={() => {
-					partnerQuery = partnerName;
-					showPartnerPicker = true;
+			<div class="flex gap-1.5">
+				<button
+					type="button"
+					class="flex flex-1 items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-bold {meta.partnerName
+						? 'border-amber-500/50 bg-gray-900 text-amber-300'
+						: 'border-gray-700 bg-gray-900 text-gray-400'}"
+					onclick={() => {
+						partnerQuery = meta.partnerName;
+						showPartnerPicker = true;
+					}}
+				>
+					<span class="truncate">{meta.partnerName || '👤 Vybrat dodavatele / zákazníka…'}</span>
+					<span class="ml-1 text-gray-500">▾</span>
+				</button>
+				<input
+					class="w-28 rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5 text-xs text-white placeholder-gray-500"
+					placeholder="Č. dokladu / pozn."
+					value={meta.note}
+					onchange={(e) => queue({ opId: newOpId(), type: 'meta', note: e.currentTarget.value.trim() || null })}
+				/>
+			</div>
+
+			<form
+				class="relative flex gap-1"
+				onsubmit={(e) => {
+					e.preventDefault();
+					if (prodQuery.trim()) scanOrAdd(prodQuery);
 				}}
 			>
-				<span class="truncate">{partnerName || '👤 Vybrat dodavatele / zákazníka…'}</span>
-				<span class="ml-1 text-gray-500">▾</span>
-			</button>
-			<input
-				class="w-28 rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5 text-xs text-white placeholder-gray-500"
-				placeholder="Č. dokladu / pozn."
-				bind:value={note}
-				oninput={saveDraft}
-			/>
-		</div>
+				<input
+					class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-sm text-white placeholder-gray-500"
+					placeholder="Pípni EAN nebo hledej (např. kevin mass)…"
+					bind:value={prodQuery}
+					onfocus={() => (finderOpen = true)}
+				/>
+				{#if finderOpen}
+					<button type="button" class="rounded-lg bg-gray-800 px-3 py-1 text-xs font-black" onclick={() => ((finderOpen = false), (prodQuery = ''))}>✕</button>
+				{/if}
+				{#if prodQuery.trim()}
+					<button type="submit" class="rounded-lg bg-amber-500 px-3 py-1 text-xs font-black text-black">OK</button>
+				{/if}
 
-		<!-- Scan / search product input -->
-		<form
-			class="relative flex gap-1"
-			onsubmit={(e) => {
-				e.preventDefault();
-				if (prodQuery.trim()) scanOrAdd(prodQuery);
-			}}
-		>
-			<input
-				class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-sm text-white placeholder-gray-500"
-				placeholder="Pípni EAN (kus i karton) nebo hledej…"
-				bind:value={prodQuery}
-			/>
-			{#if prodQuery.trim()}
-				<button type="submit" class="rounded-lg bg-amber-500 px-3 py-1 text-xs font-black text-black">OK</button>
-			{/if}
-
-			{#if prodSuggestions.length > 0}
-				<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-56 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
-					{#each prodSuggestions as s}
-						<button
-							type="button"
-							class="flex w-full items-center justify-between border-b border-gray-800 px-2.5 py-2 text-left hover:bg-gray-800"
-							onclick={() => scanOrAdd(s.code)}
-						>
-							<div class="min-w-0 flex-1 pr-2">
-								<div class="truncate text-xs font-bold text-white">{s.name}</div>
-								<div class="text-[10px] text-gray-400">{s.code}</div>
-							</div>
-							<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">{s.stockQuantity} ks</span>
-						</button>
-					{/each}
-				</div>
-			{/if}
-		</form>
-
-		{#if lastMsg}
-			<div class="rounded bg-gray-900 px-2 py-1 text-[11px] text-emerald-300">
-				{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
-			</div>
-		{/if}
-	</div>
-
-	<!-- Scanned items list -->
-	<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
-		{#each items as it (it.code)}
-			<div
-				class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {selectedCode === it.code
-					? 'border-amber-500/60 bg-gray-900'
-					: 'border-gray-800/80 bg-gray-900/60'}"
-			>
-				<div class="min-w-0 flex-1">
-					<div class="truncate text-xs font-bold text-white">{it.name}</div>
-					<div class="text-[10px] text-gray-400">
-						<span class="font-mono">{it.code}</span>
-						{#if it.lastMultiplier > 1}
-							<span class="ml-1 rounded bg-amber-500/20 px-1 text-amber-300">karton {it.lastMultiplier} ks</span>
-						{/if}
-					</div>
-				</div>
-
-				<div class="flex items-center gap-0.5">
-					<button
-						type="button"
-						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black"
-						onclick={() => changeQty(it.code, -1)}
-					>
-						−
-					</button>
-					<button
-						type="button"
-						class="min-w-9 rounded bg-black/50 px-1.5 py-1 text-center text-xs font-black text-white"
-						onclick={() => openQtyModal(it.code)}
-					>
-						{it.qty} ks
-					</button>
-					<button
-						type="button"
-						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black"
-						onclick={() => changeQty(it.code, 1)}
-					>
-						+
-					</button>
-				</div>
-			</div>
-		{:else}
-			<div class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-gray-500">
-				{#if doneBanner}
-					<div class="rounded-lg bg-emerald-950/90 p-3 text-xs font-bold text-emerald-300 ring-1 ring-emerald-500/40">
-						{doneBanner}
+				{#if finderOpen}
+					<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-[65dvh] overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl empty:hidden">
+						<ProductFinder query={prodQuery} onpick={picked} />
 					</div>
 				{/if}
-				<div class="text-sm font-bold text-gray-400">Vyber dodavatele/zákazníka a pípej zboží</div>
-				<div class="text-xs text-gray-600">Neznámé EANy krabic čtečka rovnou naučí za pochodu</div>
-			</div>
-		{/each}
-	</div>
+			</form>
 
-	<!-- Bottom bar -->
-	<div class="border-t border-gray-800 bg-gray-950 p-2">
-		<div class="flex items-center justify-between gap-2">
-			<div class="text-xs text-gray-300">
-				Položek: <b>{items.length}</b> · Kusů: <b class="text-base text-white">{totalPcs}</b>
+			{#if lastMsg}
+				<div class="rounded bg-gray-900 px-2 py-1 text-[11px] text-emerald-300">
+					{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
+				</div>
+			{/if}
+		</div>
+
+		<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
+			{#each lines as it (it.code)}
+				<div
+					class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {selectedCode === it.code
+						? 'border-amber-500/60 bg-gray-900'
+						: 'border-gray-800/80 bg-gray-900/60'}"
+				>
+					<button type="button" class="min-w-0 flex-1 text-left" onclick={() => (selectedCode = it.code)}>
+						<div class="line-clamp-2 text-xs leading-tight font-bold text-white">{it.name}</div>
+						<div class="text-[10px] text-gray-400">
+							<span class="font-mono">{it.code}</span>
+							{#if it.lastMultiplier > 1}
+								<span class="ml-1 rounded bg-amber-500/20 px-1 text-amber-300">karton {it.lastMultiplier} ks</span>
+							{/if}
+							{#if it.pending}
+								<span class="ml-1 text-gray-500">⏳</span>
+							{:else if it.lastBy}
+								<span class="ml-1 text-gray-500">· {it.lastBy}</span>
+							{/if}
+						</div>
+					</button>
+
+					<div class="flex items-center gap-0.5">
+						<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, -1)}>−</button>
+						<button type="button" class="min-w-9 rounded bg-black/50 px-1.5 py-1 text-center text-xs font-black text-white" onclick={() => openQtyModal(it.code)}>
+							{it.qty} ks
+						</button>
+						<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, 1)}>+</button>
+					</div>
+				</div>
+			{:else}
+				<div class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-gray-500">
+					<div class="text-sm font-bold text-gray-400">{draft ? 'Pípej zboží' : 'Načítám…'}</div>
+					<div class="text-xs text-gray-600">Ostatní čtečky vidí pípnutí do pár sekund a můžou přidávat taky</div>
+				</div>
+			{/each}
+		</div>
+
+		<div class="border-t border-gray-800 bg-gray-950 p-2 pb-8">
+			<div class="flex items-center justify-between gap-2">
+				<div class="text-xs text-gray-300">
+					Položek: <b>{lines.length}</b> · Kusů: <b class="text-base text-white">{totalPcs}</b>
+				</div>
+				<button
+					type="button"
+					class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
+					disabled={lines.length === 0 || busy}
+					onclick={() => (confirmAction = 'finish')}
+				>
+					✔ Dokončit
+				</button>
 			</div>
-			<button
-				type="button"
-				class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
-				disabled={items.length === 0 || submitting}
-				onclick={finishReceiving}
-			>
-				{submitting ? 'Ukládám…' : '✔ Hotovo → Do Pohody'}
-			</button>
 		</div>
 	</div>
-</div>
+{/if}
+
+<!-- Finish / cancel confirmation -->
+{#if confirmAction}
+	<div class="fixed inset-0 z-40 flex flex-col justify-center gap-2.5 bg-black/95 p-4">
+		{#if confirmAction === 'finish'}
+			<div class="text-lg font-black">Dokončit příjemku?</div>
+			<div class="text-sm text-gray-300">
+				{meta.partnerName || 'Bez dodavatele'} · {lines.length} položek · <b class="text-white">{totalPcs} ks</b>
+			</div>
+			<div class="text-xs text-gray-400">Ujisti se, že už nikdo jiný nepípá. Příjemka půjde do fronty a do Pohody ji pošleš v Synchronizaci.</div>
+			<button type="button" class="btn bg-emerald-600 py-3 font-black" disabled={busy} onclick={finish}>{busy ? 'Ukládám…' : '✔ Ano, dokončit'}</button>
+		{:else}
+			<div class="text-lg font-black">Zrušit celou příjemku?</div>
+			<div class="text-sm text-gray-300">{lines.length} položek · {totalPcs} ks se zahodí – i ostatním čtečkám.</div>
+			<button type="button" class="btn bg-red-700 py-3 font-black" disabled={busy} onclick={cancel}>Ano, zrušit</button>
+		{/if}
+		<button type="button" class="btn bg-gray-800" onclick={() => (confirmAction = null)}>Zpět</button>
+	</div>
+{/if}
 
 <!-- Partner Picker Modal -->
 {#if showPartnerPicker}
 	<div class="fixed inset-0 z-40 flex flex-col bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between pb-2">
 			<div class="text-base font-black">Vyber dodavatele / zákazníka</div>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (showPartnerPicker = false)}>
-				✕
-			</button>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (showPartnerPicker = false)}>✕</button>
 		</div>
 
 		<form
 			class="flex gap-1"
 			onsubmit={(e) => {
 				e.preventDefault();
-				if (partnerQuery.trim()) {
-					partnerName = partnerQuery.trim();
-					saveDraft();
-					showPartnerPicker = false;
-				}
+				if (partnerQuery.trim()) setPartner(partnerQuery);
 			}}
 		>
 			<!-- svelte-ignore a11y_autofocus -->
-			<input
-				class="inp py-1.5 text-sm"
-				placeholder="Hledej nebo napiš jméno firmy…"
-				bind:value={partnerQuery}
-				autofocus
-			/>
+			<input class="inp py-1.5 text-sm" placeholder="Hledej nebo napiš jméno firmy…" bind:value={partnerQuery} autofocus />
 			{#if partnerQuery.trim()}
 				<button type="submit" class="rounded-lg bg-amber-500 px-3 text-xs font-black text-black">Použít</button>
 			{/if}
@@ -404,15 +695,7 @@
 
 		<div class="mt-2 flex flex-1 flex-col gap-1 overflow-auto">
 			{#each partnerResults as p}
-				<button
-					type="button"
-					class="flex items-center justify-between rounded-lg bg-gray-900 px-3 py-2 text-left text-xs hover:bg-gray-800"
-					onclick={() => {
-						partnerName = p.name;
-						saveDraft();
-						showPartnerPicker = false;
-					}}
-				>
+				<button type="button" class="flex items-center justify-between rounded-lg bg-gray-900 px-3 py-2 text-left text-xs hover:bg-gray-800" onclick={() => setPartner(p.name)}>
 					<span class="font-bold text-white">{p.name}</span>
 					{#if p.city || p.ico}
 						<span class="text-[10px] text-gray-400">{[p.city, p.ico].filter(Boolean).join(' · ')}</span>

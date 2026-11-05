@@ -1,4 +1,4 @@
-import { and, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, eq, ilike, sql } from 'drizzle-orm';
 import { env } from '$env/dynamic/private';
 import { db } from './db';
 import { products, productBarcodes, orders, orderItems } from './db/schema';
@@ -107,17 +107,8 @@ export async function learnBarcode(input: { barcode: string; productId: number; 
 	return row;
 }
 
-export async function searchProducts(q: string) {
-	const s = q.trim();
-	if (!s) return [];
-	const like = `%${s}%`;
-	return db
-		.selectDistinct({ id: products.id, code: products.code, name: products.name, stockQuantity: products.stockQuantity })
-		.from(products)
-		.leftJoin(productBarcodes, eq(productBarcodes.productId, products.id))
-		.where(or(ilike(products.name, like), ilike(products.code, like), eq(productBarcodes.barcode, s)))
-		.limit(30);
-}
+// Word search ("kevin mass"), shared with the grouped search
+export { searchProducts } from './search';
 
 export async function getOrder(id: number) {
 	return db.query.orders.findFirst({

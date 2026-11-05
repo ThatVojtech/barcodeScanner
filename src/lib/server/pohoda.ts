@@ -1146,17 +1146,21 @@ async function createPrijemkaInPohoda(input: {
 }
 
 /** Saves a Příjemka into the queue; it is sent to Pohoda only from the Synchronizace screen */
-export async function enqueuePrijemka(input: {
-	partnerName: string;
-	note?: string | null;
-	items: ReceivingItem[];
-	operatorCode?: string | null;
-}) {
+export async function enqueuePrijemka(
+	input: {
+		partnerName: string;
+		note?: string | null;
+		items: ReceivingItem[];
+		operatorCode?: string | null;
+	},
+	/** pass a transaction to make it part of a bigger change */
+	exec: Pick<typeof db, 'insert'> = db
+) {
 	const totalPcs = input.items.reduce((s, i) => s + i.qty, 0);
 	if (input.partnerName.trim()) {
-		await db.insert(partners).values({ name: input.partnerName.trim() }).onConflictDoNothing();
+		await exec.insert(partners).values({ name: input.partnerName.trim() }).onConflictDoNothing();
 	}
-	const [row] = await db
+	const [row] = await exec
 		.insert(receivingQueue)
 		.values({
 			partnerName: input.partnerName.trim() || 'Dodavatel',

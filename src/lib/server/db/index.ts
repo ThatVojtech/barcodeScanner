@@ -207,6 +207,42 @@ const initPromise = pglite
 			updated_at timestamp NOT NULL DEFAULT now()
 		);
 
+		ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS group_id varchar(32);
+		ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS group_name text;
+		ALTER TABLE shop_items ADD COLUMN IF NOT EXISTS variant_label text;
+		CREATE TABLE IF NOT EXISTS receiving_drafts (
+			id serial PRIMARY KEY,
+			partner_name text NOT NULL DEFAULT '',
+			note text,
+			status varchar(16) NOT NULL DEFAULT 'open',
+			queue_id integer,
+			created_by text,
+			finished_by text,
+			created_at timestamp NOT NULL DEFAULT now(),
+			updated_at timestamp NOT NULL DEFAULT now(),
+			finished_at timestamp
+		);
+		CREATE TABLE IF NOT EXISTS receiving_draft_items (
+			id serial PRIMARY KEY,
+			draft_id integer NOT NULL,
+			product_id integer NOT NULL,
+			code varchar(64) NOT NULL,
+			name text NOT NULL,
+			qty integer NOT NULL DEFAULT 0,
+			last_multiplier integer NOT NULL DEFAULT 1,
+			purchasing_price real NOT NULL DEFAULT 0,
+			vat_rate integer NOT NULL DEFAULT 12,
+			last_by text,
+			created_at timestamp NOT NULL DEFAULT now(),
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS receiving_draft_items_line_idx ON receiving_draft_items (draft_id, code);
+		CREATE TABLE IF NOT EXISTS receiving_draft_ops (
+			op_id varchar(64) PRIMARY KEY,
+			draft_id integer NOT NULL,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+
 		-- Seed initial partners from existing orders if partners table is empty
 		INSERT INTO partners (name)
 		SELECT DISTINCT customer_name FROM orders WHERE customer_name <> ''
