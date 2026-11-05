@@ -6,7 +6,7 @@
 	 * storage and are re-sent, so nothing is lost when the app is closed or the Wi-Fi drops.
 	 */
 	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { onMount, tick as nextRender } from 'svelte';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import { rememberRecent } from '$lib/recent';
@@ -35,8 +35,9 @@
 	type Op =
 		| { opId: string; type: 'add'; productId: number; code: string; name: string; qty: number; multiplier: number }
 		| { opId: string; type: 'set'; productId: number; code: string; name: string; qty: number }
-		| { opId: string; type: 'meta'; partnerName?: string; note?: string | null };
-	type Partner = { id: number; name: string; ico?: string | null; city?: string | null };
+		| { opId: string; type: 'meta'; partnerName?: string; note?: string | null }
+		| { opId: string; type: 'order'; codes: string[] };
+	type Partner = { id: number; name: string; ico?: string | null; city?: string | null; fromPohoda?: boolean };
 
 	const OLD_DRAFT_KEY = 'wms_receiving_draft_v1'; // single-scanner draft of older versions
 	const CURRENT_KEY = 'wms_receiving_current';
@@ -57,6 +58,8 @@
 	let doneBanner = $state('');
 	let busy = $state(false);
 	let confirmAction = $state<'finish' | 'cancel' | null>(null);
+	let reordering = $state(false);
+	let moveCode = $state(''); // line picked to be moved (reorder mode)
 
 	let showPartnerPicker = $state(false);
 	let partnerQuery = $state('');
@@ -77,6 +80,12 @@
 		const order = serverLines.map((l) => l.code);
 		for (const o of pending) {
 			if (o.type === 'meta') continue;
+			if (o.type === 'order') {
+				const listed = new Set(o.codes);
+				const rest = order.filter((c) => !listed.has(c));
+				order.splice(0, order.length, ...o.codes.filter((c) => order.includes(c)), ...rest);
+				continue;
+			}
 			const cur = map.get(o.code);
 			if (o.type === 'add') {
 				if (cur) {
@@ -86,7 +95,7 @@
 					if (cur.qty <= 0) map.delete(o.code);
 				} else if (o.qty > 0) {
 					map.set(o.code, { productId: o.productId, code: o.code, name: o.name, qty: o.qty, lastMultiplier: o.multiplier, lastBy: null, pending: true });
-					order.unshift(o.code);
+					order.push(o.code);
 				}
 			} else if (o.qty <= 0) {
 				map.delete(o.code);
@@ -95,7 +104,7 @@
 				cur.pending = true;
 			} else {
 				map.set(o.code, { productId: o.productId, code: o.code, name: o.name, qty: o.qty, lastMultiplier: 1, lastBy: null, pending: true });
-				order.unshift(o.code);
+				order.push(o.code);
 			}
 		}
 		return [...new Set(order)].filter((c) => map.has(c)).map((c) => map.get(c)!);
@@ -302,6 +311,23 @@
 		return d.id;
 	}
 
+	// the layout shows a Pohoda status bar above the page at times; the page takes the rest of the screen
+	let pageEl = $state<HTMLDivElement>();
+	let pageTop = $state(0);
+	onMount(() => {
+		const measure = () => {
+			if (pageEl) pageTop = Math.max(0, Math.round(pageEl.getBoundingClientRect().top + window.scrollY));
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(document.body);
+		window.addEventListener('resize', measure);
+		return () => {
+			ro.disconnect();
+			window.removeEventListener('resize', measure);
+		};
+	});
+
 	onMount(() => {
 		(async () => {
 			const migrated = await migrateOldDraft();
@@ -340,10 +366,15 @@
 
 	// ---------- scanning / adding
 
+	function scrollToLine(code: string) {
+		nextRender().then(() => document.getElementById('line-' + code)?.scrollIntoView({ block: 'nearest' }));
+	}
+
 	function addLine(p: { id: number; code: string; name: string }, qty: number, multiplier = 1) {
 		queue({ opId: newOpId(), type: 'add', productId: p.id, code: p.code, name: p.name, qty, multiplier });
 		rememberRecent(p.code);
 		selectedCode = p.code;
+		scrollToLine(p.code);
 		lastMsg = `+${qty} ks · ${p.name}`;
 		doneBanner = '';
 		ok();
@@ -396,6 +427,32 @@
 		const n = Math.max(0, Math.trunc(Number(qtyDraft) || 0));
 		if (l) queue({ opId: newOpId(), type: 'set', productId: l.productId, code: l.code, name: l.name, qty: n });
 		qtyModalCode = null;
+	}
+
+	// ---------- order of the lines on the příjemka
+
+	function moveTo(code: string, target: number) {
+		const codes = lines.map((l) => l.code);
+		const from = codes.indexOf(code);
+		if (from < 0) return;
+		codes.splice(from, 1);
+		codes.splice(Math.max(0, Math.min(target, codes.length)), 0, code);
+		queue({ opId: newOpId(), type: 'order', codes });
+		scrollToLine(code);
+	}
+
+	function step(code: string, delta: number) {
+		moveTo(code, lines.findIndex((l) => l.code === code) + delta);
+	}
+
+	/** first tap picks the line, second tap on another line puts it in that place */
+	function tapInReorder(code: string) {
+		if (!moveCode || moveCode === code) {
+			moveCode = moveCode === code ? '' : code;
+			return;
+		}
+		moveTo(moveCode, lines.findIndex((l) => l.code === code));
+		moveCode = '';
 	}
 
 	// ---------- finish / cancel
@@ -478,9 +535,11 @@
 	};
 </script>
 
+<!-- fills the screen below the Pohoda status bar of the layout -->
+<div bind:this={pageEl} style="height: calc(100dvh - {pageTop}px)">
 {#if draftId === null}
 	<!-- ===== List of open příjemky ===== -->
-	<div class="flex h-dvh flex-col bg-black">
+	<div class="flex h-full flex-col overflow-x-hidden bg-black">
 		<div class="flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
 			<h1 class="flex-1 text-base font-black">Příjemky</h1>
@@ -516,116 +575,149 @@
 	</div>
 {:else}
 	<!-- ===== One shared příjemka ===== -->
-	<div class="flex h-dvh flex-col bg-black">
-		<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
-			<div class="flex items-center gap-1.5">
+	<div class="flex h-full flex-col overflow-x-hidden bg-black">
+		<div class="flex min-w-0 flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
+			<div class="flex min-w-0 items-center gap-1.5">
 				<button
 					type="button"
-					class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black"
+					class="shrink-0 rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black"
 					onclick={() => {
 						leaveDraft();
 						loadDrafts();
 					}}>←</button
 				>
-				<h1 class="flex-1 text-base font-black">Příjemka #{draftId}</h1>
+				<h1 class="min-w-0 flex-1 truncate text-base font-black">Příjemka #{draftId}</h1>
 				{#if netState === 'offline'}
-					<span class="rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">offline · {pending.length} čeká</span>
+					<span class="shrink-0 rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">offline · {pending.length} čeká</span>
 				{:else if netState === 'login'}
-					<span class="rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">přihlas se · {pending.length} čeká</span>
+					<span class="shrink-0 rounded bg-red-900 px-1.5 py-0.5 text-[10px] font-bold text-red-200">přihlas se · {pending.length} čeká</span>
 				{:else if pending.length}
-					<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">ukládám…</span>
+					<span class="shrink-0 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">ukládám…</span>
 				{:else}
-					<span class="rounded bg-emerald-950 px-1.5 py-0.5 text-[10px] text-emerald-300">✓ uloženo</span>
+					<span class="shrink-0 rounded bg-emerald-950 px-1.5 py-0.5 text-[10px] text-emerald-300">✓ uloženo</span>
 				{/if}
-				<button type="button" class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300" onclick={() => (confirmAction = 'cancel')}>✕</button>
+				{#if !reordering}
+					<button type="button" class="shrink-0 rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300" onclick={() => (confirmAction = 'cancel')}>✕</button>
+				{/if}
 			</div>
 
-			<div class="flex gap-1.5">
-				<button
-					type="button"
-					class="flex flex-1 items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-bold {meta.partnerName
-						? 'border-amber-500/50 bg-gray-900 text-amber-300'
-						: 'border-gray-700 bg-gray-900 text-gray-400'}"
-					onclick={() => {
-						partnerQuery = meta.partnerName;
-						showPartnerPicker = true;
+			{#if reordering}
+				<div class="rounded-lg bg-amber-500/15 px-2.5 py-2 text-xs text-amber-200">
+					<b>Pořadí na příjemce v Pohodě.</b> Klepni na položku a pak na místo, kam ji dát – nebo ji posuň šipkami ▲▼.
+				</div>
+			{:else}
+				<div class="flex min-w-0 gap-1.5">
+					<button
+						type="button"
+						class="flex min-w-0 flex-1 items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-bold {meta.partnerName
+							? 'border-amber-500/50 bg-gray-900 text-amber-300'
+							: 'border-gray-700 bg-gray-900 text-gray-400'}"
+						onclick={() => {
+							partnerQuery = '';
+							showPartnerPicker = true;
+						}}
+					>
+						<span class="min-w-0 truncate">{meta.partnerName || '🏢 Vybrat dodavatele (firmu)…'}</span>
+						<span class="ml-1 shrink-0 text-gray-500">▾</span>
+					</button>
+					<input
+						class="w-28 shrink-0 rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5 text-xs text-white placeholder-gray-500"
+						placeholder="Č. dokladu"
+						value={meta.note}
+						onchange={(e) => queue({ opId: newOpId(), type: 'meta', note: e.currentTarget.value.trim() || null })}
+					/>
+				</div>
+
+				<form
+					class="relative flex min-w-0 gap-1"
+					onsubmit={(e) => {
+						e.preventDefault();
+						if (prodQuery.trim()) scanOrAdd(prodQuery);
 					}}
 				>
-					<span class="truncate">{meta.partnerName || '👤 Vybrat dodavatele / zákazníka…'}</span>
-					<span class="ml-1 text-gray-500">▾</span>
-				</button>
-				<input
-					class="w-28 rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5 text-xs text-white placeholder-gray-500"
-					placeholder="Č. dokladu / pozn."
-					value={meta.note}
-					onchange={(e) => queue({ opId: newOpId(), type: 'meta', note: e.currentTarget.value.trim() || null })}
-				/>
-			</div>
+					<input
+						class="w-full min-w-0 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-sm text-white placeholder-gray-500"
+						placeholder="Pípni EAN nebo hledej (např. kevin mass)…"
+						bind:value={prodQuery}
+						onfocus={() => (finderOpen = true)}
+					/>
+					{#if finderOpen}
+						<button type="button" class="shrink-0 rounded-lg bg-gray-800 px-3 py-1 text-xs font-black" onclick={() => ((finderOpen = false), (prodQuery = ''))}>✕</button>
+					{/if}
+					{#if prodQuery.trim()}
+						<button type="submit" class="shrink-0 rounded-lg bg-amber-500 px-3 py-1 text-xs font-black text-black">OK</button>
+					{/if}
 
-			<form
-				class="relative flex gap-1"
-				onsubmit={(e) => {
-					e.preventDefault();
-					if (prodQuery.trim()) scanOrAdd(prodQuery);
-				}}
-			>
-				<input
-					class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-sm text-white placeholder-gray-500"
-					placeholder="Pípni EAN nebo hledej (např. kevin mass)…"
-					bind:value={prodQuery}
-					onfocus={() => (finderOpen = true)}
-				/>
-				{#if finderOpen}
-					<button type="button" class="rounded-lg bg-gray-800 px-3 py-1 text-xs font-black" onclick={() => ((finderOpen = false), (prodQuery = ''))}>✕</button>
-				{/if}
-				{#if prodQuery.trim()}
-					<button type="submit" class="rounded-lg bg-amber-500 px-3 py-1 text-xs font-black text-black">OK</button>
-				{/if}
+					{#if finderOpen}
+						<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-[65dvh] overflow-x-hidden overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl empty:hidden">
+							<ProductFinder query={prodQuery} onpick={picked} />
+						</div>
+					{/if}
+				</form>
 
-				{#if finderOpen}
-					<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-[65dvh] overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl empty:hidden">
-						<ProductFinder query={prodQuery} onpick={picked} />
+				{#if lastMsg}
+					<div class="rounded bg-gray-900 px-2 py-1 text-[11px] break-words text-emerald-300">
+						{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
 					</div>
 				{/if}
-			</form>
-
-			{#if lastMsg}
-				<div class="rounded bg-gray-900 px-2 py-1 text-[11px] text-emerald-300">
-					{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
-				</div>
 			{/if}
 		</div>
 
-		<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
-			{#each lines as it (it.code)}
-				<div
-					class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {selectedCode === it.code
-						? 'border-amber-500/60 bg-gray-900'
-						: 'border-gray-800/80 bg-gray-900/60'}"
-				>
-					<button type="button" class="min-w-0 flex-1 text-left" onclick={() => (selectedCode = it.code)}>
-						<div class="line-clamp-2 text-xs leading-tight font-bold text-white">{it.name}</div>
-						<div class="text-[10px] text-gray-400">
-							<span class="font-mono">{it.code}</span>
-							{#if it.lastMultiplier > 1}
-								<span class="ml-1 rounded bg-amber-500/20 px-1 text-amber-300">karton {it.lastMultiplier} ks</span>
-							{/if}
-							{#if it.pending}
-								<span class="ml-1 text-gray-500">⏳</span>
-							{:else if it.lastBy}
-								<span class="ml-1 text-gray-500">· {it.lastBy}</span>
-							{/if}
-						</div>
-					</button>
-
-					<div class="flex items-center gap-0.5">
-						<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, -1)}>−</button>
-						<button type="button" class="min-w-9 rounded bg-black/50 px-1.5 py-1 text-center text-xs font-black text-white" onclick={() => openQtyModal(it.code)}>
-							{it.qty} ks
+		<div class="flex min-w-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto p-1.5">
+			{#each lines as it, i (it.code)}
+				{#if reordering}
+					<div
+						id="line-{it.code}"
+						class="flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 {moveCode === it.code
+							? 'border-amber-400 bg-amber-500/20'
+							: moveCode
+								? 'border-dashed border-gray-600 bg-gray-900/60'
+								: 'border-gray-800/80 bg-gray-900/60'}"
+					>
+						<span class="w-6 shrink-0 text-center text-xs font-black text-gray-400">{i + 1}.</span>
+						<button type="button" class="min-w-0 flex-1 text-left" onclick={() => tapInReorder(it.code)}>
+							<div class="line-clamp-2 text-xs leading-tight font-bold break-words text-white">{it.name}</div>
+							<div class="text-[10px] text-gray-400">
+								<span class="font-mono">{it.code}</span> · {it.qty} ks
+								{#if moveCode && moveCode !== it.code}<span class="ml-1 text-amber-300">← sem</span>{/if}
+							</div>
 						</button>
-						<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, 1)}>+</button>
+						<div class="flex shrink-0 flex-col gap-0.5">
+							<button type="button" class="flex h-6 w-8 items-center justify-center rounded bg-gray-800 text-xs font-black disabled:opacity-30" disabled={i === 0} onclick={() => step(it.code, -1)}>▲</button>
+							<button type="button" class="flex h-6 w-8 items-center justify-center rounded bg-gray-800 text-xs font-black disabled:opacity-30" disabled={i === lines.length - 1} onclick={() => step(it.code, 1)}>▼</button>
+						</div>
 					</div>
-				</div>
+				{:else}
+					<div
+						id="line-{it.code}"
+						class="flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 {selectedCode === it.code
+							? 'border-amber-500/60 bg-gray-900'
+							: 'border-gray-800/80 bg-gray-900/60'}"
+					>
+						<button type="button" class="min-w-0 flex-1 text-left" onclick={() => (selectedCode = it.code)}>
+							<div class="line-clamp-2 text-xs leading-tight font-bold break-words text-white">{it.name}</div>
+							<div class="truncate text-[10px] text-gray-400">
+								<span class="font-mono">{it.code}</span>
+								{#if it.lastMultiplier > 1}
+									<span class="ml-1 rounded bg-amber-500/20 px-1 text-amber-300">karton {it.lastMultiplier} ks</span>
+								{/if}
+								{#if it.pending}
+									<span class="ml-1 text-gray-500">⏳</span>
+								{:else if it.lastBy}
+									<span class="ml-1 text-gray-500">· {it.lastBy}</span>
+								{/if}
+							</div>
+						</button>
+
+						<div class="flex shrink-0 items-center gap-0.5">
+							<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, -1)}>−</button>
+							<button type="button" class="min-w-9 rounded bg-black/50 px-1.5 py-1 text-center text-xs font-black text-white" onclick={() => openQtyModal(it.code)}>
+								{it.qty} ks
+							</button>
+							<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, 1)}>+</button>
+						</div>
+					</div>
+				{/if}
 			{:else}
 				<div class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-gray-500">
 					<div class="text-sm font-bold text-gray-400">{draft ? 'Pípej zboží' : 'Načítám…'}</div>
@@ -635,22 +727,36 @@
 		</div>
 
 		<div class="border-t border-gray-800 bg-gray-950 p-2 pb-8">
-			<div class="flex items-center justify-between gap-2">
-				<div class="text-xs text-gray-300">
-					Položek: <b>{lines.length}</b> · Kusů: <b class="text-base text-white">{totalPcs}</b>
-				</div>
-				<button
-					type="button"
-					class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
-					disabled={lines.length === 0 || busy}
-					onclick={() => (confirmAction = 'finish')}
-				>
-					✔ Dokončit
+			{#if reordering}
+				<button type="button" class="btn w-full bg-amber-500 py-2.5 text-sm font-black text-black" onclick={() => ((reordering = false), (moveCode = ''))}>
+					✔ Hotovo – pořadí uloženo
 				</button>
-			</div>
+			{:else}
+				<div class="flex items-center justify-between gap-2">
+					<div class="min-w-0 text-xs text-gray-300">
+						Položek: <b>{lines.length}</b> · Kusů: <b class="text-base text-white">{totalPcs}</b>
+					</div>
+					<div class="flex shrink-0 gap-1.5">
+						{#if lines.length > 1}
+							<button type="button" class="btn bg-gray-800 px-3 py-2.5 text-sm font-black text-white" onclick={() => ((reordering = true), (finderOpen = false), (moveCode = ''))}>
+								↕ Pořadí
+							</button>
+						{/if}
+						<button
+							type="button"
+							class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
+							disabled={lines.length === 0 || busy}
+							onclick={() => (confirmAction = 'finish')}
+						>
+							✔ Dokončit
+						</button>
+					</div>
+				</div>
+			{/if}
 		</div>
 	</div>
 {/if}
+</div>
 
 <!-- Finish / cancel confirmation -->
 {#if confirmAction}
@@ -675,7 +781,7 @@
 {#if showPartnerPicker}
 	<div class="fixed inset-0 z-40 flex flex-col bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between pb-2">
-			<div class="text-base font-black">Vyber dodavatele / zákazníka</div>
+			<div class="text-base font-black">Vyber dodavatele (firmu z adresáře Pohody)</div>
 			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (showPartnerPicker = false)}>✕</button>
 		</div>
 
@@ -687,7 +793,7 @@
 			}}
 		>
 			<!-- svelte-ignore a11y_autofocus -->
-			<input class="inp py-1.5 text-sm" placeholder="Hledej nebo napiš jméno firmy…" bind:value={partnerQuery} autofocus />
+			<input class="inp py-1.5 text-sm" placeholder="Název firmy, IČO nebo město…" bind:value={partnerQuery} autofocus />
 			{#if partnerQuery.trim()}
 				<button type="submit" class="rounded-lg bg-amber-500 px-3 text-xs font-black text-black">Použít</button>
 			{/if}
@@ -695,12 +801,22 @@
 
 		<div class="mt-2 flex flex-1 flex-col gap-1 overflow-auto">
 			{#each partnerResults as p}
-				<button type="button" class="flex items-center justify-between rounded-lg bg-gray-900 px-3 py-2 text-left text-xs hover:bg-gray-800" onclick={() => setPartner(p.name)}>
-					<span class="font-bold text-white">{p.name}</span>
-					{#if p.city || p.ico}
-						<span class="text-[10px] text-gray-400">{[p.city, p.ico].filter(Boolean).join(' · ')}</span>
+				<button
+					type="button"
+					class="flex min-w-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-gray-800 {meta.partnerName === p.name
+						? 'bg-amber-500/20 ring-1 ring-amber-500/50'
+						: 'bg-gray-900'}"
+					onclick={() => setPartner(p.name)}
+				>
+					<span class="min-w-0 font-bold break-words text-white">{p.name}</span>
+					{#if p.fromPohoda}
+						<span class="shrink-0 text-right text-[10px] text-gray-400">{[p.city, p.ico ? 'IČO ' + p.ico : ''].filter(Boolean).join(' · ')}</span>
+					{:else}
+						<span class="shrink-0 rounded bg-gray-800 px-1 text-[10px] text-gray-500">značka</span>
 					{/if}
 				</button>
+			{:else}
+				<div class="p-3 text-center text-xs text-gray-500">Nic nenalezeno – můžeš název napsat a dát „Použít“</div>
 			{/each}
 		</div>
 	</div>

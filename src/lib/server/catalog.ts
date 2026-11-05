@@ -11,8 +11,8 @@ import crypto from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { eq, sql } from 'drizzle-orm';
 import { db } from './db';
-import { appMeta, b2bPrices, products, shopItems } from './db/schema';
-import { checkPohodaStatus, syncStockFromPohoda } from './pohoda';
+import { appMeta, b2bPrices, partners, products, shopItems } from './db/schema';
+import { checkPohodaStatus, syncAddressBookFromPohoda, syncStockFromPohoda } from './pohoda';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -58,6 +58,7 @@ export type CatalogStatus = {
 	images?: { downloaded: number; failed: number; total: number };
 	b2b?: { ok: number; failed: number; error?: string };
 	stock?: { received: number; error?: string };
+	addresses?: { companies: number; error?: string };
 };
 
 async function readStatus(): Promise<CatalogStatus> {
@@ -336,6 +337,7 @@ export function runCatalogSync(): Promise<CatalogStatus> {
 				} catch (e) {
 					status.stock = { received: 0, error: (e as Error).message };
 				}
+				status.addresses = await addressBook();
 			} else status.stock = { received: 0, error: 'Pohoda nedostupná – sklad zůstal z minula' };
 			await syncShopFeed(status);
 			await syncImages(status);
@@ -353,6 +355,23 @@ export function runCatalogSync(): Promise<CatalogStatus> {
 }
 
 /** Every day at 6:00 (Prague); also right after start when today's run is missing and it's past 6 */
+async function addressBook(): Promise<NonNullable<CatalogStatus['addresses']>> {
+	try {
+		return { companies: (await syncAddressBookFromPohoda()).companies };
+	} catch (e) {
+		return { companies: 0, error: (e as Error).message };
+	}
+}
+
+/** Companies from the Pohoda address book were never loaded (first start after that update) */
+let addressesChecked = false;
+async function addressesMissing() {
+	if (addressesChecked) return false;
+	const [r] = await db.select({ n: sql<number>`count(${partners.pohodaId})::int` }).from(partners);
+	if (r.n > 0) addressesChecked = true;
+	return r.n === 0;
+}
+
 /** e-shop items exist but none knows its product group (feed downloaded by an older version) */
 let groupsChecked = false;
 async function groupsMissing() {
@@ -370,6 +389,12 @@ export function startCatalogSchedule() {
 	const tick = async () => {
 		try {
 			if (running) return;
+			// supplier picker: load the Pohoda address book once without waiting for 6:00 (waits until Pohoda is on)
+			if ((await addressesMissing()) && (await checkPohodaStatus())) {
+				const r = await addressBook();
+				console.log('[addresses]', JSON.stringify(r));
+				addressesChecked = true; // one try per start; the daily 6:00 run loads it again
+			}
 			// right after the update that added product groups: fill them in once, without waiting for 6:00
 			if (!(await groupsMissing())) {
 				if (pragueHour() < RUN_HOUR) return;

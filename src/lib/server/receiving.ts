@@ -18,7 +18,9 @@ export type DraftOp =
 	| { opId: string; type: 'add'; productId: number; code?: string; name?: string; qty: number; multiplier?: number }
 	/** qty is the new total; 0 removes the line */
 	| { opId: string; type: 'set'; productId: number; code?: string; name?: string; qty: number }
-	| { opId: string; type: 'meta'; partnerName?: string; note?: string | null };
+	| { opId: string; type: 'meta'; partnerName?: string; note?: string | null }
+	/** new order of the lines (product codes, first = first on the příjemka); lines not listed go after */
+	| { opId: string; type: 'order'; codes: string[] };
 
 export class DraftError extends Error {
 	constructor(
@@ -67,7 +69,7 @@ export async function getDraft(id: number) {
 		.select()
 		.from(receivingDraftItems)
 		.where(eq(receivingDraftItems.draftId, id))
-		.orderBy(desc(receivingDraftItems.createdAt), desc(receivingDraftItems.id));
+		.orderBy(receivingDraftItems.position, receivingDraftItems.id);
 	return { draft, items };
 }
 
@@ -102,6 +104,24 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 				continue;
 			}
 
+			if (o.type === 'order') {
+				const codes = Array.isArray(o.codes) ? o.codes.map(String).slice(0, 2000) : [];
+				const current = await tx
+					.select({ id: receivingDraftItems.id, code: receivingDraftItems.code })
+					.from(receivingDraftItems)
+					.where(eq(receivingDraftItems.draftId, draftId))
+					.orderBy(receivingDraftItems.position, receivingDraftItems.id);
+				const listed = new Set(codes);
+				const order = [
+					...codes.map((c) => current.find((l) => l.code === c)).filter((l): l is (typeof current)[number] => Boolean(l)),
+					...current.filter((l) => !listed.has(l.code)) // scanned meanwhile on another scanner
+				];
+				for (let i = 0; i < order.length; i++) {
+					await tx.update(receivingDraftItems).set({ position: i + 1 }).where(eq(receivingDraftItems.id, order[i].id));
+				}
+				continue;
+			}
+
 			const productId = int(o.productId, 0);
 			const [product] = productId
 				? await tx.select().from(products).where(eq(products.id, productId)).limit(1)
@@ -110,6 +130,8 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 			const code = product.code;
 			const lineWhere = and(eq(receivingDraftItems.draftId, draftId), eq(receivingDraftItems.code, code));
 			const now = new Date();
+			// a new line goes to the end of the příjemka
+			const nextPosition = sql`(SELECT coalesce(max(position), 0) + 1 FROM receiving_draft_items WHERE draft_id = ${draftId})`;
 			const line = {
 				draftId,
 				productId,
@@ -127,7 +149,7 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 				if (delta > 0) {
 					await tx
 						.insert(receivingDraftItems)
-						.values({ ...line, qty: delta, lastMultiplier: int(o.multiplier, 1) })
+						.values({ ...line, qty: delta, position: nextPosition, lastMultiplier: int(o.multiplier, 1) })
 						.onConflictDoUpdate({
 							target: [receivingDraftItems.draftId, receivingDraftItems.code],
 							set: {
@@ -151,7 +173,7 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 				} else {
 					await tx
 						.insert(receivingDraftItems)
-						.values({ ...line, qty })
+						.values({ ...line, qty, position: nextPosition })
 						.onConflictDoUpdate({
 							target: [receivingDraftItems.draftId, receivingDraftItems.code],
 							set: { qty, lastBy: by, updatedAt: now }
@@ -180,7 +202,7 @@ export async function finishDraft(draftId: number, op: Operator | null) {
 			.select()
 			.from(receivingDraftItems)
 			.where(eq(receivingDraftItems.draftId, draftId))
-			.orderBy(receivingDraftItems.createdAt, receivingDraftItems.id);
+			.orderBy(receivingDraftItems.position, receivingDraftItems.id);
 		const items: ReceivingItem[] = lines
 			.filter((l) => l.qty > 0)
 			.map((l) => ({

@@ -237,6 +237,11 @@ const initPromise = pglite
 			updated_at timestamp NOT NULL DEFAULT now()
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS receiving_draft_items_line_idx ON receiving_draft_items (draft_id, code);
+		ALTER TABLE receiving_draft_items ADD COLUMN IF NOT EXISTS position integer NOT NULL DEFAULT 0;
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS street text;
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS zip varchar(16);
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS dic varchar(32);
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS pohoda_id integer;
 		CREATE TABLE IF NOT EXISTS receiving_draft_ops (
 			op_id varchar(64) PRIMARY KEY,
 			draft_id integer NOT NULL,

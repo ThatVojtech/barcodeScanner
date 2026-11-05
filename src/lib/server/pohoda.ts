@@ -19,10 +19,11 @@ const NS = {
 	lst: 'http://www.stormware.cz/schema/version_2/list.xsd',
 	ord: 'http://www.stormware.cz/schema/version_2/order.xsd',
 	vyd: 'http://www.stormware.cz/schema/version_2/vydejka.xsd',
-	pri: 'http://www.stormware.cz/schema/version_2/prijemka.xsd'
+	pri: 'http://www.stormware.cz/schema/version_2/prijemka.xsd',
+	lAdb: 'http://www.stormware.cz/schema/version_2/list_addBook.xsd'
 };
 
-const ARRAYS = new Set(['responsePackItem', 'stock', 'order', 'orderItem']);
+const ARRAYS = new Set(['responsePackItem', 'stock', 'order', 'orderItem', 'addressbook']);
 const parser = new XMLParser({
 	ignoreAttributes: false,
 	attributeNamePrefix: '@_',
@@ -1129,6 +1130,19 @@ async function createPrijemkaInPohoda(input: {
 }) {
 	if (!input.items.length) throw new Error('Příjemka neobsahuje žádné položky');
 	const partner = input.partnerName.trim() || 'Dodavatel';
+	// company chosen from the Pohoda address book -> the příjemka gets its full address and IČO
+	const [known] = await db.select().from(partners).where(eq(partners.name, partner)).limit(1);
+	const addressXml = [
+		['company', partner],
+		['city', known?.city],
+		['street', known?.street],
+		['zip', known?.zip],
+		['ico', known?.ico],
+		['dic', known?.dic]
+	]
+		.filter(([, v]) => v)
+		.map(([k, v]) => `<typ:${k}>${esc(String(v))}</typ:${k}>`)
+		.join('');
 	const text = input.note?.trim() ? `Příjem zboží – ${input.note.trim()}` : `Příjem zboží (${partner})`;
 	const itemsXml = input.items
 		.map((it) => {
@@ -1138,11 +1152,61 @@ async function createPrijemkaInPohoda(input: {
 		.join('');
 	const xml = envelope(
 		`pri-${Date.now()}`,
-		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address><typ:company>${esc(partner)}</typ:company></typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail></pri:prijemka>`
+		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address>${addressXml}</typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail></pri:prijemka>`
 	);
 	const { item } = await pohodaRequest(xml);
 	const details = item?.prijemkaResponse?.producedDetails;
 	return { producedId: str(details?.id), producedNumber: str(details?.number) };
+}
+
+/**
+ * Reads companies from the Pohoda address book (read-only) into partners, for the supplier picker.
+ * Private persons (no company and no IČO) are skipped.
+ */
+export async function syncAddressBookFromPohoda() {
+	const xml = envelope(
+		'adb',
+		`<lAdb:listAddressBookRequest version="2.0" addressBookVersion="2.0"><lAdb:requestAddressBook/></lAdb:listAddressBookRequest>`
+	);
+	const { item } = await pohodaRequest(xml);
+	const list: any[] = item?.listAddressBook?.addressbook ?? [];
+	const rows = new Map<string, typeof partners.$inferInsert>();
+	for (const a of list) {
+		const h = a.addressbookHeader;
+		const ad = h?.identity?.address ?? {};
+		const company = str(ad.company);
+		const ico = str(ad.ico);
+		if (!company && !ico) continue;
+		const name = company || str(ad.name);
+		if (!name) continue;
+		rows.set(name, {
+			name,
+			ico: ico || null,
+			city: str(ad.city) || null,
+			street: str(ad.street) || null,
+			zip: str(ad.zip) || null,
+			dic: str(ad.dic) || null,
+			pohodaId: parseInt(str(h.id)) || null
+		});
+	}
+	const values = [...rows.values()];
+	for (const chunk of chunks(values, 300)) {
+		await db
+			.insert(partners)
+			.values(chunk)
+			.onConflictDoUpdate({
+				target: partners.name,
+				set: {
+					ico: sqlExcluded('ico'),
+					city: sqlExcluded('city'),
+					street: sqlExcluded('street'),
+					zip: sqlExcluded('zip'),
+					dic: sqlExcluded('dic'),
+					pohodaId: sqlExcluded('pohoda_id')
+				}
+			});
+	}
+	return { received: list.length, companies: values.length };
 }
 
 /** Saves a Příjemka into the queue; it is sent to Pohoda only from the Synchronizace screen */

@@ -137,7 +137,12 @@ export const partners = pgTable('partners', {
 	id: serial('id').primaryKey(),
 	name: text('name').notNull().unique(),
 	ico: varchar('ico', { length: 32 }),
-	city: text('city')
+	city: text('city'),
+	street: text('street'),
+	zip: varchar('zip', { length: 16 }),
+	dic: varchar('dic', { length: 32 }),
+	/** record id in the Pohoda address book (adresář); null = brand/producer or typed by hand */
+	pohodaId: integer('pohoda_id')
 });
 
 export const receivingQueue = pgTable('receiving_queue', {
@@ -180,6 +185,8 @@ export const receivingDraftItems = pgTable(
 		code: varchar('code', { length: 64 }).notNull(),
 		name: text('name').notNull(),
 		qty: integer('qty').notNull().default(0),
+		/** order of the lines on the příjemka in Pohoda (scan order, can be rearranged) */
+		position: integer('position').notNull().default(0),
 		lastMultiplier: integer('last_multiplier').notNull().default(1),
 		purchasingPrice: real('purchasing_price').notNull().default(0),
 		vatRate: integer('vat_rate').notNull().default(12),
