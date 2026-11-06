@@ -1,11 +1,13 @@
 import { json } from '@sveltejs/kit';
 import { payPosSale, cancelPosSale, checkPohodaStatus, POS_PAY_LABEL } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
+import { setPosPaymentMethod, type PosMethod } from '$lib/server/pos';
 
 /**
  * POS step 2:
  * { action: 'pay', method: 'cash' | 'card' | 'qr' } → výdejka with the payment method
  * { action: 'cancel' } → deletes the unpaid order in Pohoda
+ * { action: 'method', method } → other payment method: the order is deleted and created again
  */
 export const POST = async ({ params, request, locals }) => {
 	const id = Number(params.id);
@@ -21,6 +23,14 @@ export const POST = async ({ params, request, locals }) => {
 				queued: r.queued
 			});
 			return json(r);
+		}
+		if (b.action === 'method') {
+			if (!['cash', 'card', 'qr'].includes(b.method)) return json({ ok: false, error: 'Neznámá platba' }, { status: 400 });
+			const r = await setPosPaymentMethod(id, b.method as PosMethod, await checkPohodaStatus());
+			if (r.changed) {
+				await logActivity(locals.operator, 'pos_sale', r.orderNumber || `#${id}`, { step: 'method', payment: POS_PAY_LABEL[b.method] });
+			}
+			return json({ ok: true, ...r });
 		}
 		if (b.action === 'cancel') {
 			await cancelPosSale(id);

@@ -985,11 +985,12 @@ const POS_PAY_TYPE: Record<string, string> = { cash: 'cash', card: 'creditcard',
 /** VS for the bank/terminal = digits of the Pohoda order number (max 10) */
 export const vsFromOrderNumber = (n: string) => n.replace(/\D/g, '').slice(-10);
 
-const loadSale = async (id: number) => (await db.select().from(posQueue).where(eq(posQueue.id, id)).limit(1))[0];
+export const loadSale = async (id: number) => (await db.select().from(posQueue).where(eq(posQueue.id, id)).limit(1))[0];
 
 /**
  * POS step 1 (before payment): creates the received order in Pohoda and returns its number.
- * The payment method is not known yet – it goes to the výdejka in step 2.
+ * The payment method chosen at "Zaplatit" goes to the order (forma úhrady), so the accountant sees
+ * how it was paid; a change of method deletes the order and creates a new one (setPosPaymentMethod).
  */
 export async function createPosOrder(sale: PosSaleRow) {
 	if (sale.pohodaOrderId) return { orderId: sale.pohodaOrderId, orderNumber: sale.pohodaOrderNumber ?? '' };
@@ -1011,9 +1012,11 @@ export async function createPosOrder(sale: PosSaleRow) {
 				return `<ord:orderItem><ord:text>${esc(it.name)}</ord:text><ord:quantity>${it.qty}</ord:quantity><ord:unit>ks</ord:unit><ord:payVAT>true</ord:payVAT><ord:rateVAT>${rateVat}</ord:rateVAT><ord:homeCurrency><typ:unitPrice>${it.unitPriceWithVat.toFixed(2)}</typ:unitPrice></ord:homeCurrency><ord:code>${esc(it.code)}</ord:code><ord:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></ord:stockItem></ord:orderItem>`;
 			})
 			.join('');
+		const payType = POS_PAY_TYPE[sale.paymentMethod];
+		const pay = POS_PAY_LABEL[sale.paymentMethod];
 		const xml = envelope(
 			`pos-${sale.id}`,
-			`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType><ord:date>${today()}</ord:date><ord:text>Prodej na pokladně</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity><ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(orderExt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
+			`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType><ord:date>${today()}</ord:date><ord:text>${esc(pay ? `Prodej na pokladně – ${pay}` : 'Prodej na pokladně')}</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity>${payType ? `<ord:paymentType><typ:paymentType>${payType}</typ:paymentType></ord:paymentType>` : ''}<ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()}${pay ? ` | Platba: ${pay}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(orderExt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
 		);
 		const { item } = await pohodaRequest(xml);
 		const d = item?.orderResponse?.producedDetails;
@@ -1078,6 +1081,10 @@ export async function payPosSale(id: number, method: 'cash' | 'card' | 'qr', onl
 	const sale = await loadSale(id);
 	if (!sale) throw new Error('Prodej nenalezen');
 	if (sale.syncedToPohoda) return { ok: true as const, queued: false, orderNumber: sale.pohodaOrderNumber ?? '', vydejkaNumber: sale.vydejkaNumber ?? '' };
+	// the order in Pohoda carries the payment method: paying differently needs a new order first
+	if (sale.pohodaOrderId && sale.paymentMethod !== 'pending' && sale.paymentMethod !== method) {
+		throw new Error(`Objednávka je vytvořená na platbu ${POS_PAY_LABEL[sale.paymentMethod] ?? sale.paymentMethod} – nejdřív změň způsob platby`);
+	}
 	await db.update(posQueue).set({ paid: true, paymentMethod: method }).where(eq(posQueue.id, id));
 	if (!online) return { ok: true as const, queued: true, orderNumber: sale.pohodaOrderNumber ?? '' };
 	const r = await processPosSale({ ...sale, paid: true, paymentMethod: method });
@@ -1089,17 +1096,25 @@ export async function cancelPosSale(id: number) {
 	const sale = await loadSale(id);
 	if (!sale) return;
 	if (sale.paid || sale.syncedToPohoda) throw new Error('Prodej už je zaplacený – nejde zrušit');
-	if (sale.pohodaOrderId) {
-		const { pack } = await pohodaRequest(
-			envelope(
-				`posdel-${sale.id}`,
-				`<ord:order version="2.0"><ord:actionType><ord:delete><ftr:filter agenda="prijate_objednavky"><ftr:id>${sale.pohodaOrderId}</ftr:id></ftr:filter></ord:delete></ord:actionType></ord:order>`
-			)
-		);
-		if ((pack?.responsePackItem ?? []).some((ri: any) => ri['@_state'] === 'error'))
-			throw new Error('Pohoda objednávku nesmazala – smaž ji ručně: ' + sale.pohodaOrderNumber);
-	}
+	await deletePosOrder(sale);
 	await db.delete(posQueue).where(eq(posQueue.id, id));
+}
+
+/** Deletes the (unpaid) order this app created for the sale in Pohoda */
+export async function deletePosOrder(sale: PosSaleRow) {
+	if (!sale.pohodaOrderId) return;
+	const { pack } = await pohodaRequest(
+		envelope(
+			`posdel-${sale.id}-${Date.now()}`,
+			`<ord:order version="2.0"><ord:actionType><ord:delete><ftr:filter agenda="prijate_objednavky"><ftr:id>${sale.pohodaOrderId}</ftr:id></ftr:filter></ord:delete></ord:actionType></ord:order>`
+		)
+	);
+	if ((pack?.responsePackItem ?? []).some((ri: any) => ri['@_state'] === 'error'))
+		throw new Error('Pohoda objednávku nesmazala – smaž ji ručně: ' + sale.pohodaOrderNumber);
+	await db
+		.update(posQueue)
+		.set({ pohodaOrderId: null, pohodaOrderNumber: null, variableSymbol: null })
+		.where(eq(posQueue.id, sale.id));
 }
 
 /** Sends the given (or all) paid POS sales that are still waiting */

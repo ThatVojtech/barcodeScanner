@@ -375,7 +375,10 @@
 	});
 
 	// Sale in progress: the order exists (or is queued), waiting for the payment
-	type PendingSale = { id: number; orderNumber: string | null; vs: string | null; total: number; offline: boolean };
+	type PayMethod = 'cash' | 'card' | 'qr';
+	type PendingSale = { id: number; orderNumber: string | null; vs: string | null; total: number; offline: boolean; method?: PayMethod };
+	const PAY_LABEL: Record<PayMethod, string> = { cash: '💵 Hotově', card: '💳 Kartou', qr: '📱 QR platba' };
+	let changingMethod = $state(false);
 	const SALE_KEY = 'wms_pos_pending_sale_v1';
 	let sale = $state<PendingSale | null>(null);
 	let cancelArmed = $state(false);
@@ -397,12 +400,12 @@
 			sale = s.sale;
 			cart = s.cart;
 			tier = s.tier;
-			payModal = 'choose';
+			payModal = s.sale?.method ?? 'choose';
 		} catch {}
 	});
 
-	/** Step 1: "Určitě?" → order in Pohoda, its number is the VS */
-	async function createSale() {
+	/** Step 1: payment method chosen → order in Pohoda with that method, its number is the VS */
+	async function createSale(method: PayMethod) {
 		if (submittingOrder || cart.length === 0) return;
 		submittingOrder = true;
 		try {
@@ -412,6 +415,7 @@
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
 						tier,
+						paymentMethod: method,
 						items: cart.map((i) => ({
 							code: i.code,
 							name: i.full_name,
@@ -426,14 +430,60 @@
 				error('Chyba: ' + r.error);
 				return;
 			}
-			sale = { id: r.saleId, orderNumber: r.orderNumber, vs: r.vs, total: Math.round(totalActive), offline: r.offline };
+			sale = { id: r.saleId, orderNumber: r.orderNumber, vs: r.vs, total: Math.round(totalActive), offline: r.offline, method };
 			saveSale();
-			payModal = 'choose';
+			if (method === 'qr' && !r.vs) {
+				// QR needs the order number; without Pohoda pick another method
+				payModal = 'choose';
+				error('Pohoda nepřipojena – QR platba teď nejde, vyber jinou platbu');
+				return;
+			}
+			cashGiven = null;
+			payModal = method;
 			ok();
 		} catch (e) {
 			error('Chyba spojení: ' + (e as Error).message);
 		} finally {
 			submittingOrder = false;
+		}
+	}
+
+	/** Other payment method: the order is deleted in Pohoda and created again with the new method */
+	async function changeMethod(method: PayMethod) {
+		if (!sale || changingMethod || submittingOrder) return;
+		if (sale.method === method && (sale.vs || method !== 'qr')) {
+			cashGiven = null;
+			payModal = method;
+			return;
+		}
+		changingMethod = true;
+		try {
+			const r = await (
+				await fetch(`/api/pos/sale/${sale.id}`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'method', method })
+				})
+			).json();
+			if (!r.ok) {
+				error(r.error || 'Platbu se nepodařilo změnit');
+				return;
+			}
+			qrPay = null;
+			sale = { ...sale, method, orderNumber: r.orderNumber, vs: r.vs, offline: r.offline };
+			saveSale();
+			if (method === 'qr' && !r.vs) {
+				error('Pohoda nepřipojena – QR platba teď nejde, vyber jinou platbu');
+				return;
+			}
+			if (r.changed && r.orderNumber) lastOrderInfo = `Platba změněna – nová objednávka ${r.orderNumber}`;
+			cashGiven = null;
+			payModal = method;
+			ok();
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			changingMethod = false;
 		}
 	}
 
@@ -874,7 +924,7 @@
 {#if payModal === 'confirm'}
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
-			<h2 class="text-base font-black">Určitě zaplatit?</h2>
+			<h2 class="text-base font-black">Jak zákazník platí?</h2>
 			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = '')}>✕</button>
 		</div>
 		<div class="flex flex-col gap-2">
@@ -891,13 +941,17 @@
 					</div>
 				{/each}
 			</div>
-			<div class="text-center text-[11px] text-gray-400">Vytvoří se objednávka v Pohodě. Způsob platby vybereš v dalším kroku.</div>
+			<div class="text-center text-[11px] text-gray-400">Vyber platbu – v Pohodě se vytvoří objednávka s touto formou úhrady.</div>
 		</div>
-		<div class="grid grid-cols-2 gap-2">
-			<button class="btn bg-gray-800 py-3" onclick={() => (payModal = '')}>Zpět</button>
-			<button class="btn bg-emerald-600 py-3 text-base font-black" disabled={submittingOrder} onclick={createSale}>
-				{submittingOrder ? 'Vytvářím…' : 'Ano, zaplatit'}
-			</button>
+		<div class="flex flex-col gap-2">
+			{#if submittingOrder}
+				<div class="py-3 text-center text-base font-black text-amber-300">Vytvářím objednávku…</div>
+			{:else}
+				<button class="btn bg-emerald-600 py-3.5 text-lg font-black" onclick={() => createSale('cash')}>💵 Hotově</button>
+				<button class="btn bg-indigo-600 py-3.5 text-lg font-black" onclick={() => createSale('card')}>💳 Kartou</button>
+				<button class="btn bg-blue-600 py-3.5 text-lg font-black" onclick={() => createSale('qr')}>📱 QR platba</button>
+			{/if}
+			<button class="btn bg-gray-800 py-2.5" disabled={submittingOrder} onclick={() => (payModal = '')}>Zpět</button>
 		</div>
 	</div>
 {/if}
@@ -905,7 +959,7 @@
 <!-- Step 2: choose the payment method -->
 {#if payModal === 'choose' && sale}
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
-		<h2 class="text-base font-black">Jak zákazník platí?</h2>
+		<h2 class="text-base font-black">{sale.method ? 'Změnit způsob platby' : 'Jak zákazník platí?'}</h2>
 		<div class="rounded-xl bg-gray-900 p-3 text-center">
 			<div class="text-3xl font-black text-white">{fmtRound(sale.total)} Kč</div>
 			{#if sale.orderNumber}
@@ -918,9 +972,23 @@
 			{/if}
 		</div>
 		<div class="flex flex-col gap-2">
-			<button class="btn bg-emerald-600 py-4 text-lg font-black" onclick={() => { cashGiven = null; payModal = 'cash'; }}>💵 Hotově</button>
-			<button class="btn bg-indigo-600 py-4 text-lg font-black" onclick={() => (payModal = 'card')}>💳 Kartou</button>
-			<button class="btn bg-blue-600 py-4 text-lg font-black" disabled={!sale.vs} onclick={() => (payModal = 'qr')}>📱 QR platba</button>
+			{#if changingMethod}
+				<div class="py-4 text-center text-base font-black text-amber-300">Měním platbu – nová objednávka…</div>
+			{:else}
+				{#each ['cash', 'card', 'qr'] as const as m (m)}
+					<button
+						class="btn py-4 text-lg font-black {m === 'cash' ? 'bg-emerald-600' : m === 'card' ? 'bg-indigo-600' : 'bg-blue-600'} {sale.method === m ? 'ring-4 ring-white' : ''}"
+						onclick={() => changeMethod(m)}
+					>
+						{PAY_LABEL[m]}{sale.method === m ? ' (teď)' : ''}
+					</button>
+				{/each}
+				{#if sale.method && sale.orderNumber}
+					<div class="text-center text-[11px] text-gray-400">
+						Jiná platba smaže objednávku {sale.orderNumber} a vytvoří novou (nové číslo = nový VS).
+					</div>
+				{/if}
+			{/if}
 		</div>
 		<button class="btn py-2.5 text-sm font-bold {cancelArmed ? 'bg-red-600' : 'bg-gray-800 text-red-300'}" disabled={submittingOrder} onclick={cancelSale}>
 			{cancelArmed ? 'Opravdu zrušit? Ťukni znovu' : 'Zrušit prodej (smaže objednávku)'}
@@ -933,7 +1001,7 @@
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-black">💳 Platba kartou</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (payModal = 'choose')}>← Jiná platba</button>
 		</div>
 		<div class="flex flex-col gap-3 text-center">
 			<div class="rounded-xl bg-gray-900 p-3">
@@ -972,7 +1040,7 @@
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-black">💵 Platba hotově</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (payModal = 'choose')}>← Jiná platba</button>
 		</div>
 
 		<div class="flex flex-col gap-2">
@@ -1018,7 +1086,7 @@
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-black">📱 QR platba{sale?.orderNumber ? ` · obj. ${sale.orderNumber}` : ''}</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (payModal = 'choose')}>←</button>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (payModal = 'choose')}>← Jiná platba</button>
 		</div>
 
 		<div class="flex flex-col gap-2 text-center">

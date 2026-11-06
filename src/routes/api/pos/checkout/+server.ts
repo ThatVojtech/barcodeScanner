@@ -3,14 +3,15 @@ import { enqueuePosOrder, createPosOrder, checkPohodaStatus } from '$lib/server/
 import { logActivity } from '$lib/server/auth';
 
 /**
- * POS step 1 ("Zaplatit" → "Určitě? Ano"): saves the sale locally and creates the order in Pohoda.
+ * POS step 1 ("Zaplatit" → payment method): saves the sale locally and creates the order (with that method) in Pohoda.
  * Returns the order number, used as VS for QR / card. The payment follows via /api/pos/sale/[id].
  */
 export const POST = async ({ request, locals }) => {
 	const b = await request.json();
 	const payload = {
 		operatorCode: locals.operator?.code ?? null,
-		paymentMethod: 'pending',
+		// chosen before the order is created, so the order in Pohoda has it (forma úhrady)
+		paymentMethod: ['cash', 'card', 'qr'].includes(b.paymentMethod) ? String(b.paymentMethod) : 'pending',
 		tier: String(b.tier || 'moc'),
 		customerName: b.customerName ? String(b.customerName) : undefined,
 		items: Array.isArray(b.items)
