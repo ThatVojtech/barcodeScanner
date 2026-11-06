@@ -242,6 +242,12 @@ const initPromise = pglite
 		ALTER TABLE partners ADD COLUMN IF NOT EXISTS zip varchar(16);
 		ALTER TABLE partners ADD COLUMN IF NOT EXISTS dic varchar(32);
 		ALTER TABLE partners ADD COLUMN IF NOT EXISTS pohoda_id integer;
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS foreign_supplier boolean;
+		ALTER TABLE partners ADD COLUMN IF NOT EXISTS last_currency varchar(3);
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS foreign_supplier boolean NOT NULL DEFAULT false;
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS currency varchar(3);
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS rate double precision;
+		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS rate_amount integer;
 		CREATE TABLE IF NOT EXISTS receiving_draft_ops (
 			op_id varchar(64) PRIMARY KEY,
 			draft_id integer NOT NULL,

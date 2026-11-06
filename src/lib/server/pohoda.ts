@@ -455,6 +455,12 @@ export async function getPendingChangesForPohoda() {
 				createdAt: p.createdAt,
 				uncertain: p.uncertain,
 				lastError: p.lastError,
+				currency: {
+					foreignSupplier: p.foreignSupplier,
+					currency: p.currency,
+					rate: p.rate,
+					rateAmount: p.rateAmount
+				} as ReceivingCurrency,
 				items
 			};
 		})
@@ -1111,6 +1117,18 @@ export async function pushQueuedPosSalesToPohoda(onlyIds?: number[]) {
 	return results;
 }
 
+/** Currency of a příjemka; null / CZK = Czech crowns */
+export type ReceivingCurrency = {
+	foreignSupplier: boolean;
+	currency: string | null;
+	/** CZK for `rateAmount` units of the currency */
+	rate: number | null;
+	rateAmount: number | null;
+};
+
+const isForeignCurrency = (c?: Partial<ReceivingCurrency> | null): c is ReceivingCurrency & { currency: string; rate: number } =>
+	Boolean(c?.currency && c.currency !== 'CZK' && c.rate && c.rate > 0);
+
 export type ReceivingItem = {
 	productId: number;
 	code: string;
@@ -1127,11 +1145,26 @@ async function createPrijemkaInPohoda(input: {
 	items: ReceivingItem[];
 	operatorCode?: string | null;
 	receivedAt?: Date;
+	currency?: ReceivingCurrency | null;
 }) {
 	if (!input.items.length) throw new Error('Příjemka neobsahuje žádné položky');
 	const partner = input.partnerName.trim() || 'Dodavatel';
 	// company chosen from the Pohoda address book -> the příjemka gets its full address and IČO
 	const [known] = await db.select().from(partners).where(eq(partners.name, partner)).limit(1);
+	const xml = prijemkaXml(input, known);
+	const { item } = await pohodaRequest(xml);
+	const details = item?.prijemkaResponse?.producedDetails;
+	return { producedId: str(details?.id), producedNumber: str(details?.number) };
+}
+
+/** XML of a příjemka (separate so it can be checked without sending anything to Pohoda) */
+export function prijemkaXml(
+	input: Parameters<typeof createPrijemkaInPohoda>[0],
+	known?: { city?: string | null; street?: string | null; zip?: string | null; ico?: string | null; dic?: string | null }
+) {
+	const partner = input.partnerName.trim() || 'Dodavatel';
+	const cur = isForeignCurrency(input.currency) ? input.currency : null;
+	const amount = cur?.rateAmount && cur.rateAmount > 0 ? cur.rateAmount : 1;
 	const addressXml = [
 		['company', partner],
 		['city', known?.city],
@@ -1147,16 +1180,25 @@ async function createPrijemkaInPohoda(input: {
 	const itemsXml = input.items
 		.map((it) => {
 			const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
-			return `<pri:prijemkaItem><pri:text>${esc(it.name)}</pri:text><pri:quantity>${it.qty}</pri:quantity><pri:unit>ks</pri:unit><pri:payVAT>false</pri:payVAT><pri:rateVAT>${rateVat}</pri:rateVAT><pri:homeCurrency><typ:unitPrice>${Number(it.purchasingPrice || 0).toFixed(2)}</typ:unitPrice></pri:homeCurrency><pri:code>${esc(it.code)}</pri:code><pri:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></pri:stockItem></pri:prijemkaItem>`;
+			// foreign currency: the card's CZK purchase price converted at the příjemka's rate
+			const czk = Number(it.purchasingPrice || 0);
+			const price = cur
+				? `<pri:foreignCurrency><typ:unitPrice>${((czk / cur.rate) * amount).toFixed(2)}</typ:unitPrice></pri:foreignCurrency>`
+				: `<pri:homeCurrency><typ:unitPrice>${czk.toFixed(2)}</typ:unitPrice></pri:homeCurrency>`;
+			return `<pri:prijemkaItem><pri:text>${esc(it.name)}</pri:text><pri:quantity>${it.qty}</pri:quantity><pri:unit>ks</pri:unit><pri:payVAT>false</pri:payVAT><pri:rateVAT>${rateVat}</pri:rateVAT>${price}<pri:code>${esc(it.code)}</pri:code><pri:stockItem><typ:stockItem><typ:ids>${esc(it.code)}</typ:ids></typ:stockItem></pri:stockItem></pri:prijemkaItem>`;
 		})
 		.join('');
-	const xml = envelope(
+	// documents in a foreign currency carry the currency and rate in the summary; Pohoda converts to CZK
+	const summaryXml = cur
+		? `<pri:prijemkaSummary><pri:foreignCurrency><typ:currency><typ:ids>${esc(cur.currency)}</typ:ids></typ:currency><typ:rate>${cur.rate}</typ:rate><typ:amount>${amount}</typ:amount></pri:foreignCurrency></pri:prijemkaSummary>`
+		: '';
+	const curNote = input.currency?.foreignSupplier
+		? ` | zahraniční dodavatel${cur ? `, ${cur.currency} kurz ${cur.rate}${amount !== 1 ? `/${amount}` : ''}` : ', CZK'}`
+		: '';
+	return envelope(
 		`pri-${Date.now()}`,
-		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address>${addressXml}</typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail></pri:prijemka>`
+		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address>${addressXml}</typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''}${curNote} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail>${summaryXml}</pri:prijemka>`
 	);
-	const { item } = await pohodaRequest(xml);
-	const details = item?.prijemkaResponse?.producedDetails;
-	return { producedId: str(details?.id), producedNumber: str(details?.number) };
 }
 
 /**
@@ -1216,6 +1258,7 @@ export async function enqueuePrijemka(
 		note?: string | null;
 		items: ReceivingItem[];
 		operatorCode?: string | null;
+		currency?: ReceivingCurrency | null;
 	},
 	/** pass a transaction to make it part of a bigger change */
 	exec: Pick<typeof db, 'insert'> = db
@@ -1232,7 +1275,11 @@ export async function enqueuePrijemka(
 			operatorCode: input.operatorCode ?? null,
 			totalPcs,
 			itemsJson: JSON.stringify(input.items),
-			syncedToPohoda: false
+			syncedToPohoda: false,
+			foreignSupplier: Boolean(input.currency?.foreignSupplier),
+			currency: isForeignCurrency(input.currency) ? input.currency.currency : input.currency?.foreignSupplier ? 'CZK' : null,
+			rate: isForeignCurrency(input.currency) ? input.currency.rate : null,
+			rateAmount: isForeignCurrency(input.currency) ? input.currency.rateAmount || 1 : null
 		})
 		.returning();
 	return row;
@@ -1257,7 +1304,8 @@ export async function pushQueuedPrijemkyToPohoda(onlyIds?: number[], force = fal
 				note: p.note,
 				items: p.items,
 				operatorCode: p.operatorCode,
-				receivedAt: p.createdAt
+				receivedAt: p.createdAt,
+				currency: p.currency
 			});
 			const numStr = res.producedNumber || res.producedId || 'OK';
 			await db

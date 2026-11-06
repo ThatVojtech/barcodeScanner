@@ -352,6 +352,11 @@
 				{#each data.pendingToPohoda.prijemky as pr (pr.id)}
 					<div class="rounded-lg bg-gray-950 p-2 text-xs">
 						<div class="font-bold text-amber-300">Příjemka #{pr.id} – {pr.partnerName} ({pr.totalPcs} ks)</div>
+						{#if pr.currency?.foreignSupplier}
+							<div class="font-bold text-sky-300">
+								🌍 Zahraniční · {pr.currency.currency ?? 'CZK'}{pr.currency.rate ? ` · kurz ${pr.currency.rate.toLocaleString('cs-CZ')} Kč${(pr.currency.rateAmount ?? 1) !== 1 ? ` / ${pr.currency.rateAmount}` : ''}` : ''}
+							</div>
+						{/if}
 						<div class="text-gray-400">{pr.items.map((i) => `${i.qty}× ${i.code}`).join(', ')}</div>
 						{#if pr.uncertain}
 							<div class="mt-0.5 font-bold text-amber-400">

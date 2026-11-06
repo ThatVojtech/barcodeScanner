@@ -142,7 +142,10 @@ export const partners = pgTable('partners', {
 	zip: varchar('zip', { length: 16 }),
 	dic: varchar('dic', { length: 32 }),
 	/** record id in the Pohoda address book (adresář); null = brand/producer or typed by hand */
-	pohodaId: integer('pohoda_id')
+	pohodaId: integer('pohoda_id'),
+	/** last choice at "Dokončit" příjemku: foreign supplier and its currency (prefilled next time) */
+	foreignSupplier: boolean('foreign_supplier'),
+	lastCurrency: varchar('last_currency', { length: 3 })
 });
 
 export const receivingQueue = pgTable('receiving_queue', {
@@ -157,6 +160,13 @@ export const receivingQueue = pgTable('receiving_queue', {
 	/** the last send got no answer – check Pohoda before sending again */
 	uncertain: boolean('uncertain').notNull().default(false),
 	lastError: text('last_error'),
+	/** foreign supplier (zahraničí) */
+	foreignSupplier: boolean('foreign_supplier').notNull().default(false),
+	/** null or CZK = Czech crowns; otherwise the příjemka goes to Pohoda in this foreign currency */
+	currency: varchar('currency', { length: 3 }),
+	/** CZK for `rateAmount` units of the currency (ČNB style: 24.345 CZK per 1 EUR) */
+	rate: doublePrecision('rate'),
+	rateAmount: integer('rate_amount'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 

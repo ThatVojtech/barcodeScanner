@@ -8,8 +8,8 @@
  */
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
-import { products, receivingDraftItems, receivingDraftOps, receivingDrafts } from './db/schema';
-import { enqueuePrijemka, type ReceivingItem } from './pohoda';
+import { partners, products, receivingDraftItems, receivingDraftOps, receivingDrafts } from './db/schema';
+import { enqueuePrijemka, type ReceivingCurrency, type ReceivingItem } from './pohoda';
 import { invalidateSearchIndex } from './search';
 import type { Operator } from './auth';
 
@@ -186,11 +186,26 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 	});
 }
 
+/** Checks the currency chosen at "Dokončit" (Czech supplier = CZK, foreign = currency + rate) */
+export function parseCurrency(body: unknown): ReceivingCurrency {
+	const b = (body ?? {}) as Record<string, unknown>;
+	if (b.foreignSupplier === undefined) throw new DraftError('Vyber, jestli je dodavatel tuzemský nebo zahraniční');
+	if (!b.foreignSupplier) return { foreignSupplier: false, currency: null, rate: null, rateAmount: null };
+	const currency = String(b.currency ?? '').trim().toUpperCase();
+	if (!/^[A-Z]{3}$/.test(currency)) throw new DraftError('Vyber měnu');
+	if (currency === 'CZK') return { foreignSupplier: true, currency: 'CZK', rate: null, rateAmount: null };
+	const rate = Number(String(b.rate ?? '').replace(',', '.'));
+	const rateAmount = Math.trunc(Number(b.rateAmount) || 1);
+	if (!(rate > 0) || rate > 100000) throw new DraftError('Zadej platný kurz');
+	if (rateAmount < 1 || rateAmount > 10000) throw new DraftError('Neplatné množství u kurzu');
+	return { foreignSupplier: true, currency, rate: Math.round(rate * 10000) / 10000, rateAmount };
+}
+
 /**
  * Turns the draft into a příjemka in the queue (and adds the pieces to the local stock), in one
  * transaction. Finishing twice (two scanners, or a retry) creates only one příjemka.
  */
-export async function finishDraft(draftId: number, op: Operator | null) {
+export async function finishDraft(draftId: number, op: Operator | null, currency: ReceivingCurrency) {
 	const result = await db.transaction(async (tx) => {
 		const [draft] = await tx.select().from(receivingDrafts).where(eq(receivingDrafts.id, draftId)).limit(1);
 		if (!draft) throw new DraftError('Příjemka nenalezena', 404);
@@ -230,9 +245,14 @@ export async function finishDraft(draftId: number, op: Operator | null) {
 		}
 
 		const row = await enqueuePrijemka(
-			{ partnerName: draft.partnerName, note: draft.note, items, operatorCode: op?.code ?? null },
+			{ partnerName: draft.partnerName, note: draft.note, items, operatorCode: op?.code ?? null, currency },
 			tx
 		);
+		// remembered for this supplier, prefilled next time
+		await tx
+			.update(partners)
+			.set({ foreignSupplier: currency.foreignSupplier, lastCurrency: currency.foreignSupplier ? currency.currency : 'CZK' })
+			.where(eq(partners.name, draft.partnerName.trim()));
 		await tx
 			.update(receivingDrafts)
 			.set({ status: 'done', queueId: row.id, finishedBy: who(op), finishedAt: new Date(), updatedAt: new Date() })

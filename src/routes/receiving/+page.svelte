@@ -59,6 +59,18 @@
 	let busy = $state(false);
 	let confirmAction = $state<'finish' | 'cancel' | null>(null);
 	let reordering = $state(false);
+
+	// currency chosen at "Dokončit": Czech supplier, or foreign with a currency and rate
+	type CnbRate = { code: string; name: string; amount: number; rate: number };
+	const MAIN_CURRENCIES = ['EUR', 'USD', 'GBP', 'PLN', 'CZK'];
+	let fx = $state<{ date: string; stale: boolean; rates: CnbRate[] } | null>(null);
+	let fxForeign = $state<boolean | null>(null);
+	let fxCurrency = $state('EUR');
+	let fxRate = $state('');
+	const fxCnb = $derived(fx?.rates.find((r) => r.code === fxCurrency) ?? null);
+	const fxRateNum = $derived(Number(fxRate.replace(',', '.').replace(/\s/g, '')));
+	const fxReady = $derived(fxForeign === false || (fxForeign === true && (fxCurrency === 'CZK' || fxRateNum > 0)));
+	const fmtRate = (n: number) => n.toLocaleString('cs-CZ', { maximumFractionDigits: 4 });
 	let moveCode = $state(''); // line picked to be moved (reorder mode)
 
 	let showPartnerPicker = $state(false);
@@ -457,6 +469,30 @@
 
 	// ---------- finish / cancel
 
+	async function openFinish() {
+		confirmAction = 'finish';
+		fxForeign = null;
+		fxCurrency = 'EUR';
+		fxRate = '';
+		fx = null;
+		try {
+			const r = await (await fetch(`/api/receiving/currency?partner=${encodeURIComponent(meta.partnerName)}`)).json();
+			fx = { date: r.date ?? '', stale: Boolean(r.stale), rates: Array.isArray(r.rates) ? r.rates : [] };
+			if (fxForeign === null && typeof r.last?.foreignSupplier === 'boolean') fxForeign = r.last.foreignSupplier;
+			if (r.last?.currency && r.last.currency !== 'CZK') pickCurrency(r.last.currency);
+			else if (r.last?.foreignSupplier && r.last?.currency === 'CZK') pickCurrency('CZK');
+			else pickCurrency(fxCurrency);
+		} catch {
+			fx = { date: '', stale: true, rates: [] };
+		}
+	}
+
+	function pickCurrency(code: string) {
+		fxCurrency = code;
+		const r = fx?.rates.find((x) => x.code === code);
+		fxRate = code === 'CZK' ? '' : r ? String(r.rate).replace('.', ',') : '';
+	}
+
 	async function finish() {
 		if (busy || draftId === null) return;
 		if (!meta.partnerName.trim()) {
@@ -465,6 +501,7 @@
 			showPartnerPicker = true;
 			return;
 		}
+		if (!fxReady) return;
 		busy = true;
 		const id = draftId;
 		try {
@@ -473,7 +510,15 @@
 				error('Nepodařilo se odeslat všechna pípnutí na server – zkontroluj Wi-Fi a zkus znovu');
 				return;
 			}
-			const res = await fetch(`/api/receiving/drafts/${id}/finish`, { method: 'POST' }).catch(() => null);
+			const body =
+				fxForeign === false
+					? { foreignSupplier: false }
+					: { foreignSupplier: true, currency: fxCurrency, rate: fxCurrency === 'CZK' ? null : fxRateNum, rateAmount: fxCnb?.amount ?? 1 };
+			const res = await fetch(`/api/receiving/drafts/${id}/finish`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(body)
+			}).catch(() => null);
 			const r = res ? await res.json().catch(() => ({})) : {};
 			if (!res?.ok || !r.ok) {
 				if (res?.status === 401) netState = 'login';
@@ -746,7 +791,7 @@
 							type="button"
 							class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
 							disabled={lines.length === 0 || busy}
-							onclick={() => (confirmAction = 'finish')}
+							onclick={openFinish}
 						>
 							✔ Dokončit
 						</button>
@@ -760,20 +805,80 @@
 
 <!-- Finish / cancel confirmation -->
 {#if confirmAction}
-	<div class="fixed inset-0 z-40 flex flex-col justify-center gap-2.5 bg-black/95 p-4">
+	<div class="fixed inset-0 z-40 flex flex-col gap-2 overflow-y-auto bg-black/95 p-4">
 		{#if confirmAction === 'finish'}
-			<div class="text-lg font-black">Dokončit příjemku?</div>
+			<div class="mt-auto text-lg font-black">Dokončit příjemku?</div>
 			<div class="text-sm text-gray-300">
 				{meta.partnerName || 'Bez dodavatele'} · {lines.length} položek · <b class="text-white">{totalPcs} ks</b>
 			</div>
 			<div class="text-xs text-gray-400">Ujisti se, že už nikdo jiný nepípá. Příjemka půjde do fronty a do Pohody ji pošleš v Synchronizaci.</div>
-			<button type="button" class="btn bg-emerald-600 py-3 font-black" disabled={busy} onclick={finish}>{busy ? 'Ukládám…' : '✔ Ano, dokončit'}</button>
+
+			<div class="mt-1 text-xs font-bold text-gray-300">Dodavatel je</div>
+			<div class="grid grid-cols-2 gap-1.5">
+				<button
+					type="button"
+					class="btn py-3 text-sm font-black {fxForeign === false ? 'bg-amber-500 text-black' : 'bg-gray-800'}"
+					onclick={() => (fxForeign = false)}>🇨🇿 Tuzemský</button
+				>
+				<button
+					type="button"
+					class="btn py-3 text-sm font-black {fxForeign === true ? 'bg-amber-500 text-black' : 'bg-gray-800'}"
+					onclick={() => (fxForeign = true)}>🌍 Zahraniční</button
+				>
+			</div>
+
+			{#if fxForeign}
+				<div class="mt-1 text-xs font-bold text-gray-300">Měna</div>
+				<div class="flex flex-wrap gap-1.5">
+					{#each MAIN_CURRENCIES as c (c)}
+						<button
+							type="button"
+							class="rounded-lg px-3 py-2 text-sm font-black {fxCurrency === c ? 'bg-amber-500 text-black' : 'bg-gray-800'}"
+							onclick={() => pickCurrency(c)}>{c}</button
+						>
+					{/each}
+					{#if fx?.rates.length}
+						<select
+							class="w-full rounded-lg bg-gray-800 px-2 py-2 text-sm font-bold {MAIN_CURRENCIES.includes(fxCurrency) ? '' : 'text-amber-300'}"
+							value={MAIN_CURRENCIES.includes(fxCurrency) ? '' : fxCurrency}
+							onchange={(e) => e.currentTarget.value && pickCurrency(e.currentTarget.value)}
+						>
+							<option value="">Jiná…</option>
+							{#each fx.rates.filter((r) => !MAIN_CURRENCIES.includes(r.code)) as r (r.code)}
+								<option value={r.code}>{r.code} – {r.name}</option>
+							{/each}
+						</select>
+					{/if}
+				</div>
+
+				{#if fxCurrency !== 'CZK'}
+					<div class="mt-1 text-xs font-bold text-gray-300">
+						Kurz – kolik Kč je {fxCnb?.amount ?? 1} {fxCurrency}
+					</div>
+					<input class="inp py-2 text-center text-xl font-black" inputmode="decimal" bind:value={fxRate} placeholder="např. 24,35" />
+					<div class="text-[11px] text-gray-400">
+						{#if fx === null}
+							Načítám kurz ČNB…
+						{:else if fxCnb}
+							Předvyplněno podle ČNB{fx.date ? ` z ${fx.date}` : ''}: {fmtRate(fxCnb.rate)} Kč{fx.stale ? ' (ČNB teď nedostupná, starší kurz)' : ''}. Můžeš přepsat.
+						{:else}
+							Kurz ČNB není k dispozici – napiš ho ručně.
+						{/if}
+					</div>
+				{:else}
+					<div class="text-[11px] text-gray-400">Zahraniční dodavatel, ale fakturuje v korunách – příjemka půjde v Kč.</div>
+				{/if}
+			{/if}
+
+			<button type="button" class="btn mt-1 bg-emerald-600 py-3 font-black" disabled={busy || !fxReady} onclick={finish}>
+				{busy ? 'Ukládám…' : !fxReady ? (fxForeign === null ? 'Vyber tuzemský / zahraniční' : 'Doplň kurz') : '✔ Ano, dokončit'}
+			</button>
 		{:else}
-			<div class="text-lg font-black">Zrušit celou příjemku?</div>
+			<div class="mt-auto text-lg font-black">Zrušit celou příjemku?</div>
 			<div class="text-sm text-gray-300">{lines.length} položek · {totalPcs} ks se zahodí – i ostatním čtečkám.</div>
 			<button type="button" class="btn bg-red-700 py-3 font-black" disabled={busy} onclick={cancel}>Ano, zrušit</button>
 		{/if}
-		<button type="button" class="btn bg-gray-800" onclick={() => (confirmAction = null)}>Zpět</button>
+		<button type="button" class="btn mb-auto bg-gray-800" onclick={() => (confirmAction = null)}>Zpět</button>
 	</div>
 {/if}
 
