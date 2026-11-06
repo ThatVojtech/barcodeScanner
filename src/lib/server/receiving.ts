@@ -190,15 +190,16 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 export function parseCurrency(body: unknown): ReceivingCurrency {
 	const b = (body ?? {}) as Record<string, unknown>;
 	if (b.foreignSupplier === undefined) throw new DraftError('Vyber, jestli je dodavatel tuzemský nebo zahraniční');
-	if (!b.foreignSupplier) return { foreignSupplier: false, currency: null, rate: null, rateAmount: null };
+	const noVat = Boolean(b.noVat);
+	if (!b.foreignSupplier) return { foreignSupplier: false, currency: null, rate: null, rateAmount: null, noVat };
 	const currency = String(b.currency ?? '').trim().toUpperCase();
 	if (!/^[A-Z]{3}$/.test(currency)) throw new DraftError('Vyber měnu');
-	if (currency === 'CZK') return { foreignSupplier: true, currency: 'CZK', rate: null, rateAmount: null };
+	if (currency === 'CZK') return { foreignSupplier: true, currency: 'CZK', rate: null, rateAmount: null, noVat };
 	const rate = Number(String(b.rate ?? '').replace(',', '.'));
 	const rateAmount = Math.trunc(Number(b.rateAmount) || 1);
 	if (!(rate > 0) || rate > 100000) throw new DraftError('Zadej platný kurz');
 	if (rateAmount < 1 || rateAmount > 10000) throw new DraftError('Neplatné množství u kurzu');
-	return { foreignSupplier: true, currency, rate: Math.round(rate * 10000) / 10000, rateAmount };
+	return { foreignSupplier: true, currency, rate: Math.round(rate * 10000) / 10000, rateAmount, noVat };
 }
 
 /**
@@ -251,7 +252,11 @@ export async function finishDraft(draftId: number, op: Operator | null, currency
 		// remembered for this supplier, prefilled next time
 		await tx
 			.update(partners)
-			.set({ foreignSupplier: currency.foreignSupplier, lastCurrency: currency.foreignSupplier ? currency.currency : 'CZK' })
+			.set({
+				foreignSupplier: currency.foreignSupplier,
+				lastCurrency: currency.foreignSupplier ? currency.currency : 'CZK',
+				lastNoVat: Boolean(currency.noVat)
+			})
 			.where(eq(partners.name, draft.partnerName.trim()));
 		await tx
 			.update(receivingDrafts)

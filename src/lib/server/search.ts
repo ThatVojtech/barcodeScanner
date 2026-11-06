@@ -25,7 +25,16 @@ type Row = {
 export type FlatProduct = { id: number; code: string; name: string; stockQuantity: number };
 export type SearchEntry =
 	| { kind: 'group'; groupId: string; name: string; count: number; stock: number; thumbCode: string | null }
-	| { kind: 'product'; id: number; code: string; name: string; stockQuantity: number; thumbCode: string | null };
+	| {
+			kind: 'product';
+			id: number;
+			code: string;
+			name: string;
+			stockQuantity: number;
+			thumbCode: string | null;
+			/** found by its exact barcode (a scanned EAN) */
+			exact?: boolean;
+	  };
 export type Variant = FlatProduct & { label: string; thumbCode: string | null };
 
 export const normalize = (s: string) =>
@@ -197,11 +206,14 @@ export async function searchGrouped(q: string, limit = 40): Promise<SearchEntry[
 	if (!s) return [];
 	const all = await loadRows();
 	const exactIds = new Set((await byBarcode(s)).map((p) => p.id));
-	const found = await matches(s);
+	// a scanned EAN shows the exact flavour itself, not its whole group
+	const exact: SearchEntry[] = all
+		.filter((r) => exactIds.has(r.id))
+		.map((r) => ({ kind: 'product', ...flat(r), thumbCode: r.hasImage ? r.code : null, exact: true }));
+	const found = (await matches(s)).filter((m) => !exactIds.has(m.r.id));
 	// a group ranks by its best matching variant
 	found.sort((a, b) => b.s - a.s || (a.r.groupName ?? a.r.name).localeCompare(b.r.groupName ?? b.r.name, 'cs'));
-	const rows = [...all.filter((r) => exactIds.has(r.id)), ...found.map((m) => m.r)];
-	return toEntries(rows, all).slice(0, limit);
+	return [...exact, ...toEntries(found.map((m) => m.r), all)].slice(0, limit);
 }
 
 /** Rows for the given product codes in this order (recently used products on the scanner) */

@@ -20,7 +20,8 @@ export const GET = async ({ url }) => {
 		rates: cnb.rates,
 		last: {
 			foreignSupplier: p?.foreignSupplier ?? (guessForeign ? true : null),
-			currency: p?.lastCurrency ?? (guessForeign ? 'EUR' : null)
+			currency: p?.lastCurrency ?? (guessForeign ? 'EUR' : null),
+			noVat: p?.lastNoVat ?? null
 		}
 	});
 };

@@ -13,14 +13,21 @@
 
 	type Entry =
 		| { kind: 'group'; groupId: string; name: string; count: number; stock: number; thumbCode: string | null }
-		| { kind: 'product'; id: number; code: string; name: string; stockQuantity: number; thumbCode: string | null };
+		| { kind: 'product'; id: number; code: string; name: string; stockQuantity: number; thumbCode: string | null; exact?: boolean };
 	type Variant = PickedProduct & { label: string; thumbCode: string | null };
 
 	let {
 		query,
 		onpick,
-		showRecent = true
-	}: { query: string; onpick: (p: PickedProduct) => void; showRecent?: boolean } = $props();
+		showRecent = true,
+		barcodes = false
+	}: {
+		query: string;
+		onpick: (p: PickedProduct) => void;
+		showRecent?: boolean;
+		/** also search scanned EANs; a product with exactly this EAN is picked right away */
+		barcodes?: boolean;
+	} = $props();
 
 	let results = $state<Entry[]>([]);
 	let recent = $state<Entry[]>([]);
@@ -30,8 +37,9 @@
 	let seq = 0;
 
 	const q = $derived(query.trim());
-	// a scanned EAN typed into the box is handled by the screen itself
-	const searchable = $derived(q.length >= 2 && !/^\d{8,}$/.test(q));
+	// a scanned EAN typed into the box is handled by the screen itself (unless `barcodes`)
+	const isEan = $derived(/^\d{8,}$/.test(q));
+	const searchable = $derived(q.length >= 2 && (barcodes || !isEan));
 
 	$effect(() => {
 		const s = q;
@@ -46,7 +54,10 @@
 		timer = setTimeout(async () => {
 			try {
 				const r = await (await fetch(`/api/products/grouped?q=${encodeURIComponent(s)}`)).json();
-				if (my === seq) results = Array.isArray(r) ? r : [];
+				if (my !== seq) return;
+				results = Array.isArray(r) ? r : [];
+				const exact = results.filter((e) => e.kind === 'product' && e.exact);
+				if (barcodes && isEan && exact.length === 1 && exact[0].kind === 'product') pick(exact[0]);
 			} catch {
 				if (my === seq) results = [];
 			} finally {
@@ -151,5 +162,7 @@
 		</button>
 	{/each}
 {:else if searchable && !loading}
-	<div class="p-3 text-center text-xs text-gray-400">Nic nenalezeno</div>
+	<div class="p-3 text-center text-xs text-gray-400">
+		{isEan ? 'Produkt s tímhle EAN nemáme – najdi ho podle názvu' : 'Nic nenalezeno'}
+	</div>
 {/if}

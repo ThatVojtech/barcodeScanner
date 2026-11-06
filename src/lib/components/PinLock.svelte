@@ -69,17 +69,53 @@
 	// HW keypad on the PDA (capture phase so pages underneath never see the keys)
 	function onkeydown(e: KeyboardEvent) {
 		e.stopPropagation();
-		if (/^\d$/.test(e.key)) press(e.key);
+		const digit = /^\d$/.test(e.key) ? e.key : (e.code.match(/^(?:Digit|Numpad)(\d)$/)?.[1] ?? '');
+		if (digit) press(digit);
 		else if (e.key === 'Backspace') press('⌫');
 		else if (e.key === 'Enter') press('OK');
 		else return;
 		e.preventDefault();
 	}
+
+	// A text field left focused under the lock (e.g. search) would get the keys through the Android
+	// keyboard layer even though keydown is stopped. Keep focus off the page while locked.
+	function releaseFocus() {
+		const el = document.activeElement;
+		if (el instanceof HTMLElement && el !== document.body) el.blur();
+	}
+	function onfocusin(e: FocusEvent) {
+		if (e.target instanceof HTMLElement && !lockEl?.contains(e.target)) e.target.blur();
+	}
+	/** text that still reaches a field: use the digits for the PIN, never let it into the page */
+	function onbeforeinput(e: InputEvent) {
+		if (lockEl?.contains(e.target as Node)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		for (const ch of e.data ?? '') if (/\d/.test(ch)) press(ch);
+		releaseFocus();
+	}
+	function onvisibility() {
+		if (document.visibilityState === 'visible') releaseFocus();
+	}
+	let lockEl = $state<HTMLElement>();
+	$effect(() => {
+		releaseFocus();
+		window.addEventListener('focusin', onfocusin, true);
+		window.addEventListener('beforeinput', onbeforeinput, true);
+		window.addEventListener('focus', releaseFocus);
+		document.addEventListener('visibilitychange', onvisibility);
+		return () => {
+			window.removeEventListener('focusin', onfocusin, true);
+			window.removeEventListener('beforeinput', onbeforeinput, true);
+			window.removeEventListener('focus', releaseFocus);
+			document.removeEventListener('visibilitychange', onvisibility);
+		};
+	});
 </script>
 
 <svelte:window onkeydowncapture={onkeydown} />
 
-<div class="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-black p-4">
+<div bind:this={lockEl} class="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-black p-4">
 	<div class="text-lg font-black text-gray-300">🔒 Zadej PIN</div>
 	<div class="-mt-3 text-[11px] text-gray-500">Pustí tě samo, jakmile PIN sedí</div>
 	<div class="flex h-12 items-center gap-3">

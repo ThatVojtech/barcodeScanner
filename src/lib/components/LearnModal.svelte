@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ProductFinder from './ProductFinder.svelte';
+	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	type P = { id: number; code: string; name: string; stockQuantity?: number };
 	let {
 		code,
@@ -14,6 +15,14 @@
 	let label = $state('');
 	let err = $state('');
 	let saving = $state(false);
+
+	// scanning the product's own EAN (taken out of the box) finds it; works even when the search box isn't focused
+	useBarcodeScanner({
+		onScan: (c) => {
+			if (!selected && c !== code) q = c;
+		},
+		enabled: () => !selected
+	});
 
 	async function save() {
 		if (!selected) return;
@@ -36,7 +45,7 @@
 
 	{#if !selected}
 		<!-- svelte-ignore a11y_autofocus -->
-		<input class="inp" placeholder="Hledat název / kód (např. kevin mass)…" bind:value={q} autofocus />
+		<input class="inp" placeholder="Název, kód, nebo pípni EAN kusu z krabice…" bind:value={q} autofocus />
 		{#if !q.trim() && candidates.length}
 			<div class="flex flex-col gap-1">
 				{#each candidates as p}
@@ -48,7 +57,7 @@
 			</div>
 		{:else}
 			<div class="rounded-lg bg-gray-900">
-				<ProductFinder query={q} onpick={(p) => (selected = p)} />
+				<ProductFinder query={q} barcodes onpick={(p) => (selected = p)} />
 			</div>
 		{/if}
 	{:else}

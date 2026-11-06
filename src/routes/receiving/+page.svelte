@@ -67,6 +67,7 @@
 	let fxForeign = $state<boolean | null>(null);
 	let fxCurrency = $state('EUR');
 	let fxRate = $state('');
+	let fxNoVat = $state(false);
 	const fxCnb = $derived(fx?.rates.find((r) => r.code === fxCurrency) ?? null);
 	const fxRateNum = $derived(Number(fxRate.replace(',', '.').replace(/\s/g, '')));
 	const fxReady = $derived(fxForeign === false || (fxForeign === true && (fxCurrency === 'CZK' || fxRateNum > 0)));
@@ -474,11 +475,13 @@
 		fxForeign = null;
 		fxCurrency = 'EUR';
 		fxRate = '';
+		fxNoVat = false;
 		fx = null;
 		try {
 			const r = await (await fetch(`/api/receiving/currency?partner=${encodeURIComponent(meta.partnerName)}`)).json();
 			fx = { date: r.date ?? '', stale: Boolean(r.stale), rates: Array.isArray(r.rates) ? r.rates : [] };
 			if (fxForeign === null && typeof r.last?.foreignSupplier === 'boolean') fxForeign = r.last.foreignSupplier;
+			if (typeof r.last?.noVat === 'boolean') fxNoVat = r.last.noVat;
 			if (r.last?.currency && r.last.currency !== 'CZK') pickCurrency(r.last.currency);
 			else if (r.last?.foreignSupplier && r.last?.currency === 'CZK') pickCurrency('CZK');
 			else pickCurrency(fxCurrency);
@@ -512,8 +515,14 @@
 			}
 			const body =
 				fxForeign === false
-					? { foreignSupplier: false }
-					: { foreignSupplier: true, currency: fxCurrency, rate: fxCurrency === 'CZK' ? null : fxRateNum, rateAmount: fxCnb?.amount ?? 1 };
+					? { foreignSupplier: false, noVat: fxNoVat }
+					: {
+							foreignSupplier: true,
+							currency: fxCurrency,
+							rate: fxCurrency === 'CZK' ? null : fxRateNum,
+							rateAmount: fxCnb?.amount ?? 1,
+							noVat: fxNoVat
+						};
 			const res = await fetch(`/api/receiving/drafts/${id}/finish`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -868,6 +877,20 @@
 				{:else}
 					<div class="text-[11px] text-gray-400">Zahraniční dodavatel, ale fakturuje v korunách – příjemka půjde v Kč.</div>
 				{/if}
+			{/if}
+
+			{#if fxForeign !== null}
+				<button
+					type="button"
+					class="mt-1 flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left {fxNoVat ? 'bg-sky-700' : 'bg-gray-800'}"
+					onclick={() => (fxNoVat = !fxNoVat)}
+				>
+					<span class="flex h-6 w-6 shrink-0 items-center justify-center rounded border-2 border-white text-sm font-black">{fxNoVat ? '✓' : ''}</span>
+					<span class="min-w-0">
+						<span class="block text-sm font-black">Nákup bez DPH</span>
+						<span class="block text-[11px] text-gray-300">Všechny položky půjdou do Pohody s DPH 0 %</span>
+					</span>
+				</button>
 			{/if}
 
 			<button type="button" class="btn mt-1 bg-emerald-600 py-3 font-black" disabled={busy || !fxReady} onclick={finish}>

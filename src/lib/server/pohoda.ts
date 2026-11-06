@@ -459,7 +459,8 @@ export async function getPendingChangesForPohoda() {
 					foreignSupplier: p.foreignSupplier,
 					currency: p.currency,
 					rate: p.rate,
-					rateAmount: p.rateAmount
+					rateAmount: p.rateAmount,
+					noVat: p.noVat
 				} as ReceivingCurrency,
 				items
 			};
@@ -1124,6 +1125,8 @@ export type ReceivingCurrency = {
 	/** CZK for `rateAmount` units of the currency */
 	rate: number | null;
 	rateAmount: number | null;
+	/** purchase without VAT (often from abroad): all lines 0 % */
+	noVat?: boolean;
 };
 
 const isForeignCurrency = (c?: Partial<ReceivingCurrency> | null): c is ReceivingCurrency & { currency: string; rate: number } =>
@@ -1179,7 +1182,7 @@ export function prijemkaXml(
 	const text = input.note?.trim() ? `Příjem zboží – ${input.note.trim()}` : `Příjem zboží (${partner})`;
 	const itemsXml = input.items
 		.map((it) => {
-			const rateVat = it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
+			const rateVat = input.currency?.noVat ? 'none' : it.vatRate >= 20 ? 'high' : it.vatRate > 0 ? 'low' : 'none';
 			// foreign currency: the card's CZK purchase price converted at the příjemka's rate
 			const czk = Number(it.purchasingPrice || 0);
 			const price = cur
@@ -1195,9 +1198,10 @@ export function prijemkaXml(
 	const curNote = input.currency?.foreignSupplier
 		? ` | zahraniční dodavatel${cur ? `, ${cur.currency} kurz ${cur.rate}${amount !== 1 ? `/${amount}` : ''}` : ', CZK'}`
 		: '';
+	const vatNote = input.currency?.noVat ? ' | bez DPH' : '';
 	return envelope(
 		`pri-${Date.now()}`,
-		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address>${addressXml}</typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''}${curNote} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail>${summaryXml}</pri:prijemka>`
+		`<pri:prijemka version="2.0"><pri:prijemkaHeader><pri:date>${today()}</pri:date><pri:text>${esc(text)}</pri:text><pri:partnerIdentity><typ:address>${addressXml}</typ:address></pri:partnerIdentity><pri:intNote>${esc(`Naskenováno přes WMS čtečku${input.note ? ' | ' + input.note : ''}${curNote}${vatNote} | WMS: přijal=${signature(input.operatorCode, input.receivedAt)}`)}</pri:intNote></pri:prijemkaHeader><pri:prijemkaDetail>${itemsXml}</pri:prijemkaDetail>${summaryXml}</pri:prijemka>`
 	);
 }
 
@@ -1279,7 +1283,8 @@ export async function enqueuePrijemka(
 			foreignSupplier: Boolean(input.currency?.foreignSupplier),
 			currency: isForeignCurrency(input.currency) ? input.currency.currency : input.currency?.foreignSupplier ? 'CZK' : null,
 			rate: isForeignCurrency(input.currency) ? input.currency.rate : null,
-			rateAmount: isForeignCurrency(input.currency) ? input.currency.rateAmount || 1 : null
+			rateAmount: isForeignCurrency(input.currency) ? input.currency.rateAmount || 1 : null,
+			noVat: Boolean(input.currency?.noVat)
 		})
 		.returning();
 	return row;

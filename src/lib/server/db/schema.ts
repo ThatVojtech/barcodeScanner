@@ -145,7 +145,8 @@ export const partners = pgTable('partners', {
 	pohodaId: integer('pohoda_id'),
 	/** last choice at "Dokončit" příjemku: foreign supplier and its currency (prefilled next time) */
 	foreignSupplier: boolean('foreign_supplier'),
-	lastCurrency: varchar('last_currency', { length: 3 })
+	lastCurrency: varchar('last_currency', { length: 3 }),
+	lastNoVat: boolean('last_no_vat')
 });
 
 export const receivingQueue = pgTable('receiving_queue', {
@@ -167,6 +168,8 @@ export const receivingQueue = pgTable('receiving_queue', {
 	/** CZK for `rateAmount` units of the currency (ČNB style: 24.345 CZK per 1 EUR) */
 	rate: doublePrecision('rate'),
 	rateAmount: integer('rate_amount'),
+	/** purchase without VAT: every line goes to Pohoda with 0 % */
+	noVat: boolean('no_vat').notNull().default(false),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 

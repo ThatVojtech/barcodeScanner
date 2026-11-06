@@ -15,6 +15,7 @@ export const POST = async ({ params, locals, request }) => {
 				pcs: r.items.reduce((s, i) => s + i.qty, 0),
 				lines: r.items.length,
 				currency: currency.foreignSupplier ? `${currency.currency}${currency.rate ? ' ' + currency.rate : ''}` : 'CZ',
+				noVat: Boolean(currency.noVat),
 				queued: true
 			});
 		}
