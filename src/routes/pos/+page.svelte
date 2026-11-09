@@ -609,7 +609,7 @@
 	});
 </script>
 
-<div class="flex h-dvh flex-col bg-black">
+<div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<!-- Parked carts -->
 	{#if parked.length > 0 || cart.length > 0}
 		<div class="flex items-center gap-1 overflow-x-auto border-b border-gray-800 bg-gray-950 px-2 py-1">

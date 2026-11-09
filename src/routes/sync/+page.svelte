@@ -79,6 +79,9 @@
 			}
 			const out: PushResult[] = [];
 			for (const c of r.changes ?? []) out.push({ ok: true, text: `EAN ${c.code}: ${c.newEan}` });
+			for (const f of r.failed ?? []) out.push({ ok: false, text: `EAN ${f.code} (${f.barcode}): ${f.error}` });
+			if (kind === 'order-reopen') out.push({ ok: true, text: 'Objednávka je zpátky ve vychystávání' });
+			if (kind === 'prijemka-reopen') out.push({ ok: true, text: 'Příjemka je zpátky mezi rozpracovanými – oprav ji na stránce Příjem' });
 			for (const x of r.results ?? []) {
 				if (kind === 'orders') {
 					const o = data.pendingToPohoda.pickedOrders.find((p) => p.id === x.id);
@@ -97,6 +100,28 @@
 			pushResults = out;
 			if (out.every((o) => o.ok)) ok();
 			else error('Něco se nepovedlo – viz výsledek');
+			await invalidateAll();
+		} catch (e) {
+			error((e as Error).message);
+		} finally {
+			running = '';
+		}
+	}
+
+	/** ✕ in the queue: the EAN is deleted from the scanner (it was never written to Pohoda) */
+	async function removeEan(b: { id: number; barcode: string; code: string }) {
+		if (running) return;
+		if (!confirmTap('eandel' + b.id)) return;
+		running = 'eandel' + b.id;
+		pushResults = [];
+		try {
+			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(b.barcode)}`, { method: 'DELETE' })).json();
+			if (!r.ok) {
+				error(r.error);
+				return;
+			}
+			pushResults = [{ ok: true, text: `EAN ${b.barcode} smazán (${b.code})` }];
+			ok();
 			await invalidateAll();
 		} catch (e) {
 			error((e as Error).message);
@@ -284,6 +309,13 @@
 						>
 							{running === 'orders' + po.id ? 'Vytvářím výdejku…' : armed === key + po.id ? 'Opravdu? Ťukni znovu' : 'Vytvořit výdejku v Pohodě'}
 						</button>
+						<button
+							class="btn mt-1 w-full py-1.5 text-xs font-black {armed === 'oreopen' + po.id ? 'bg-red-600' : 'bg-gray-700'}"
+							disabled={!!running}
+							onclick={() => push('order-reopen', [po.id], false, 'oreopen')}
+						>
+							{armed === 'oreopen' + po.id ? 'Opravdu? Ťukni znovu' : '↩ Vrátit do vychystávání'}
+						</button>
 					</div>
 				{/each}
 			</div>
@@ -293,13 +325,24 @@
 			<div class="mt-2 text-xs font-black text-sky-300">EANy na skladové karty</div>
 			<div class="mt-1 flex max-h-48 flex-col gap-1.5 overflow-auto">
 				{#each data.pendingToPohoda.barcodes as b}
-					<div class="rounded-lg bg-gray-950 p-2 text-xs">
+					<div class="relative rounded-lg bg-gray-950 p-2 pr-11 text-xs">
+						{#if b.id > 0}
+							<button
+								type="button"
+								class="absolute top-1.5 right-1.5 rounded-lg px-2 py-1 text-xs font-black {armed === 'eandel' + b.id ? 'bg-red-600 text-white' : 'bg-gray-800 text-red-300'}"
+								title="Smazat EAN"
+								disabled={!!running}
+								onclick={() => removeEan(b)}
+							>
+								{armed === 'eandel' + b.id ? 'Smazat?' : '✕'}
+							</button>
+						{/if}
 						<div class="font-bold text-white">{b.code} – {b.name}</div>
 						{#if b.oldEan}
 							<div class="text-gray-400">Původní: <span class="font-mono line-through">{b.oldEan}</span></div>
 						{/if}
 						<div class="font-bold {b.barcode ? 'text-emerald-400' : 'text-red-400'}">
-							Nové: <span class="font-mono">{b.barcode || '(EAN odstraněn)'}</span>
+							Nové: <span class="font-mono break-all">{b.barcode || '(EAN odstraněn)'}</span>
 						</div>
 					</div>
 				{/each}
@@ -375,6 +418,15 @@
 							>
 								{running === 'pri' ? 'Odesílám…' : armed === 'pri' + pr.id ? 'Opravdu? Ťukni znovu' : pr.uncertain ? 'Není v Pohodě – odeslat' : 'Vytvořit příjemku'}
 							</button>
+							{#if !pr.uncertain}
+								<button
+									class="btn flex-1 py-2 text-xs font-black {armed === 'preopen' + pr.id ? 'bg-red-600' : 'bg-gray-700'}"
+									disabled={!!running}
+									onclick={() => push('prijemka-reopen', [pr.id], false, 'preopen')}
+								>
+									{armed === 'preopen' + pr.id ? 'Opravdu? Ťukni znovu' : '↩ Vrátit k úpravě'}
+								</button>
+							{/if}
 							{#if pr.uncertain}
 								<button
 									class="btn flex-1 py-2 text-xs font-black {armed === 'drop' + pr.id ? 'bg-red-600' : 'bg-gray-700'}"

@@ -6,6 +6,7 @@ import { resolveBarcode, productBarcodesList, normalizeBarcode } from '$lib/serv
 import { checkPohodaStatus, pushBarcodesToPohoda } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
 import { eanWarningsForProduct } from '$lib/server/ean-check';
+import { autoLabel, isAutoLabel } from '$lib/ean';
 
 export const GET = async ({ params }) => {
 	const code = normalizeBarcode(params.code);
@@ -98,12 +99,14 @@ export const PATCH = async ({ params, request, locals }) => {
 	const code = normalizeBarcode(params.code);
 	const body = await request.json();
 	const multiplier = Math.max(1, Math.trunc(Number(body.multiplier) || 1));
-	const label = body.label ? String(body.label) : multiplier === 1 ? 'Kus' : `Krabice ${multiplier}ks`;
 
 	const existing = await db.query.productBarcodes.findFirst({
 		where: eq(productBarcodes.barcode, code)
 	});
 	if (!existing) return json({ ok: false, error: 'EAN nebyl nalezen' }, { status: 404 });
+	// "Krabice 12ks" changed to 1 piece becomes "Kus" (a label typed by hand is kept)
+	const typed = body.label ? String(body.label).trim() : '';
+	const label = typed && !(multiplier !== existing.multiplier && isAutoLabel(typed)) ? typed : autoLabel(multiplier);
 
 	await db
 		.update(productBarcodes)

@@ -9,6 +9,8 @@ import {
 	completeOrderInPohoda
 } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
+import { reopenOrder } from '$lib/server/wms';
+import { reopenQueuedPrijemka } from '$lib/server/receiving';
 
 export const GET = async () => {
 	try {
@@ -22,6 +24,7 @@ export const GET = async () => {
  * Sends ONE kind of queued change, optionally only the given ids:
  * { kind: 'eans' | 'pos' | 'prijemky' | 'orders', ids?: number[], force?: boolean }
  * { kind: 'drop-prijemka', ids } removes waiting příjemky.
+ * { kind: 'order-reopen' | 'prijemka-reopen', ids } takes them back out of the queue for editing.
  */
 export const POST = async ({ request, locals }) => {
 	const t = Date.now();
@@ -31,8 +34,22 @@ export const POST = async ({ request, locals }) => {
 	try {
 		if (kind === 'eans') {
 			const r = await pushBarcodesToPohoda(ids);
-			await logActivity(locals.operator, 'pohoda_push', null, { eans: r.updated });
-			return json({ ok: true, kind, changes: r.changes, ms: Date.now() - t });
+			await logActivity(locals.operator, 'pohoda_push', null, { eans: r.updated, failed: r.failed.length ? r.failed : undefined });
+			return json({ ok: true, kind, changes: r.changes, failed: r.failed, ms: Date.now() - t });
+		}
+		if (kind === 'order-reopen' && ids?.length) {
+			for (const id of ids) {
+				const o = await reopenOrder(id);
+				await logActivity(locals.operator, 'order_reopen', o.orderNumber, null);
+			}
+			return json({ ok: true, kind });
+		}
+		if (kind === 'prijemka-reopen' && ids?.length) {
+			for (const id of ids) {
+				const r = await reopenQueuedPrijemka(id);
+				await logActivity(locals.operator, 'prijemka_reopen', r.partnerName, { queueId: id, draftId: r.draftId });
+			}
+			return json({ ok: true, kind });
 		}
 		if (kind === 'pos') {
 			const r = await pushQueuedPosSalesToPohoda(ids);

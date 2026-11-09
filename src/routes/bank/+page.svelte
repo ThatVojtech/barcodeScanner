@@ -51,7 +51,7 @@
 	useBarcodeScanner({ onScan: (c) => (q = c), onKey: (k) => k === '0' && goto('/') });
 </script>
 
-<div class="flex h-dvh flex-col bg-black">
+<div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 px-2 py-1.5">
 		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
 		<input

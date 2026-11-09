@@ -28,7 +28,7 @@
 	});
 </script>
 
-<div class="flex h-dvh flex-col bg-black">
+<div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
 			<a href="/lookup" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>

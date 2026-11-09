@@ -50,6 +50,11 @@
 		};
 	});
 
+	let topBar = $state(0);
+	$effect(() => {
+		document.documentElement.style.setProperty('--top-bar', `${topBar}px`);
+	});
+
 	let lastKey = 0;
 	function onkeydown(e: KeyboardEvent) {
 		unlockAudio();
@@ -79,6 +84,8 @@
 {/if}
 
 <div class="flex min-h-dvh flex-col">
+	<!-- its height is published as --top-bar, so full-screen pages (pokladna…) fit under it -->
+	<div bind:offsetHeight={topBar}>
 	{#if pohodaStatus && !pohodaStatus.online}
 		<a
 			href="/sync"
@@ -100,6 +107,7 @@
 			<span class="rounded bg-black/30 px-1.5 py-0.5 text-[11px]">Zapsat →</span>
 		</a>
 	{/if}
+	</div>
 
 	{@render children()}
 </div>

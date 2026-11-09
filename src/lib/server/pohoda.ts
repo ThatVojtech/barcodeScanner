@@ -9,6 +9,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { products, productBarcodes, orders, orderItems, posQueue, partners, receivingQueue, appMeta } from './db/schema';
 import { signature } from './auth';
+import { isPrijemkaSending, whileSending } from './sending';
+import { eanProblem } from '$lib/ean';
 
 const NS = {
 	dat: 'http://www.stormware.cz/schema/version_2/data.xsd',
@@ -477,60 +479,41 @@ export async function pushBarcodesToPohoda(onlyIds?: number[], onlyProductId?: n
 			? pending.barcodes.filter((b) => b.productId === onlyProductId)
 			: pending.barcodes;
 
-	if (!list.length) return { updated: 0, changes: [] };
+	if (!list.length) return { updated: 0, failed: [], changes: [] };
 
-	const ns = Object.entries(NS)
-		.map(([k, v]) => `xmlns:${k}="${v}"`)
-		.join(' ');
-	const packItems = list
-		.map(
-			(b, idx) => `<dat:dataPackItem version="2.0" id="ean-${idx + 1}">
-	<stk:stock version="2.0">
-		<stk:actionType>
-			<stk:update>
-				<ftr:filter>
-					<ftr:id>${b.pohodaId}</ftr:id>
-				</ftr:filter>
-			</stk:update>
-		</stk:actionType>
-		<stk:stockHeader>
-			<stk:EAN>${esc(b.barcode)}</stk:EAN>
-		</stk:stockHeader>
-	</stk:stock>
-</dat:dataPackItem>`
-		)
-		.join('\n');
-
-	const xml = `<?xml version="1.0" encoding="Windows-1250"?>
-<dat:dataPack version="2.0" id="push-ean" ico="${esc(env.POHODA_ICO ?? '')}" application="WMS" note="WMS EAN sync" ${ns}>
-${packItems}
-</dat:dataPack>`;
-
-	const { pack } = await pohodaRequest(xml);
-	const respItems: any[] = pack.responsePackItem ?? [];
-	const errs = respItems.filter((ri) => ri['@_state'] === 'error');
-	if (errs.length > 0) {
-		throw new Error('Pohoda odmítla zápis: ' + (errs[0]['@_note'] || JSON.stringify(errs[0])));
-	}
-
-	const posIds = list.filter((b) => b.id > 0).map((b) => b.id);
-	if (posIds.length) {
-		await db
-			.update(productBarcodes)
-			.set({ syncedToPohoda: true })
-			.where(inArray(productBarcodes.id, posIds));
-	}
-
+	// One request per EAN: a bad one (e.g. a scanned QR code) must not block the others
+	const done: typeof list = [];
+	const failed: { code: string; barcode: string; error: string }[] = [];
 	for (const b of list) {
+		const bad = b.id > 0 ? eanProblem(b.barcode) : null;
+		if (bad) {
+			failed.push({ code: b.code, barcode: b.barcode, error: `${bad} – smaž ho z fronty (✕)` });
+			continue;
+		}
+		const xml = envelope(
+			`ean-${b.id}`,
+			`<stk:stock version="2.0"><stk:actionType><stk:update><ftr:filter><ftr:id>${b.pohodaId}</ftr:id></ftr:filter></stk:update></stk:actionType><stk:stockHeader><stk:EAN>${esc(b.barcode)}</stk:EAN></stk:stockHeader></stk:stock>`
+		);
+		try {
+			await pohodaRequest(xml);
+		} catch (e) {
+			failed.push({ code: b.code, barcode: b.barcode, error: (e as Error).message });
+			continue;
+		}
+		if (b.id > 0) await db.update(productBarcodes).set({ syncedToPohoda: true }).where(eq(productBarcodes.id, b.id));
 		await db
 			.update(products)
 			.set({ pohodaEan: b.barcode || null, eanDirty: false })
 			.where(eq(products.id, b.productId));
+		done.push(b);
 	}
+	// nothing went through: callers that write one EAN right away keep it in the queue
+	if (!done.length) throw new Error(failed.map((f) => `${f.code}: ${f.error}`).join('; '));
 
 	return {
-		updated: list.length,
-		changes: list.map((b) => ({
+		updated: done.length,
+		failed,
+		changes: done.map((b) => ({
 			code: b.code,
 			name: b.name,
 			oldEan: b.oldEan,
@@ -852,6 +835,10 @@ export async function planVydejka(orderId: number) {
  * (Pohoda then marks the order as Vyřízeno); swapped products are added as normal stock lines.
  */
 export async function completeOrderInPohoda(orderId: number, fallbackCode?: string | null) {
+	return whileSending('order', orderId, () => completeOrder(orderId, fallbackCode));
+}
+
+async function completeOrder(orderId: number, fallbackCode?: string | null) {
 	const { order, lines, removed, notPicked } = await planVydejka(orderId);
 	if (order.status === 'SYNCED_TO_POHODA') throw new Error('Již odesláno do Pohody');
 	if (lines.some((l) => l.kind === 'link' && !l.pohodaItemId))
@@ -1318,6 +1305,8 @@ export async function pushQueuedPrijemkyToPohoda(onlyIds?: number[], force = fal
 			results.push({ id: p.id, ok: false, partnerName: p.partnerName, totalPcs: p.totalPcs, error: 'Nejisté – nejdřív zkontroluj v Pohodě' });
 			continue;
 		}
+		if (isPrijemkaSending(p.id)) continue;
+		await whileSending('prijemka', p.id, async () => {
 		try {
 			const res = await createPrijemkaInPohoda({
 				partnerName: p.partnerName,
@@ -1341,6 +1330,7 @@ export async function pushQueuedPrijemkyToPohoda(onlyIds?: number[], force = fal
 				.where(eq(receivingQueue.id, p.id));
 			results.push({ id: p.id, ok: false, partnerName: p.partnerName, totalPcs: p.totalPcs, error: msg });
 		}
+		});
 	}
 	return results;
 }

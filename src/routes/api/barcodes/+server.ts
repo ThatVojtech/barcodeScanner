@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { learnBarcode } from '$lib/server/wms';
+import { ChecksumError, learnBarcode } from '$lib/server/wms';
 import { checkPohodaStatus, pushBarcodesToPohoda } from '$lib/server/pohoda';
 
 import { logActivity } from '$lib/server/auth';
@@ -12,7 +12,8 @@ export const POST = async ({ request, locals }) => {
 			barcode: String(b.barcode),
 			productId: Number(b.productId),
 			multiplier,
-			label: b.label
+			label: b.label,
+			allowBadChecksum: b.allowBadChecksum === true
 		});
 
 		let syncedImmediately = false;
@@ -40,6 +41,6 @@ export const POST = async ({ request, locals }) => {
 		});
 		return json({ ok: true, row, pohodaOnline, syncedImmediately, queuedForPohoda });
 	} catch (e) {
-		return json({ ok: false, error: (e as Error).message }, { status: 400 });
+		return json({ ok: false, error: (e as Error).message, checksum: e instanceof ChecksumError }, { status: 400 });
 	}
 };

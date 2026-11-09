@@ -2,6 +2,8 @@ import { and, eq, ilike, sql } from 'drizzle-orm';
 import { env } from '$env/dynamic/private';
 import { db } from './db';
 import { products, productBarcodes, orders, orderItems } from './db/schema';
+import { isOrderSending } from './sending';
+import { CHECKSUM_MSG, eanChecksumOk, eanProblem } from '$lib/ean';
 
 export const normalizeBarcode = (c: string) => c.trim().replace(/\s+/g, '');
 const isNumericBarcode = (c: string) => /^\d{6,18}$/.test(c);
@@ -94,10 +96,24 @@ export async function productBarcodesList(productId: number) {
 	return db.select().from(productBarcodes).where(eq(productBarcodes.productId, productId)).orderBy(productBarcodes.multiplier);
 }
 
-export async function learnBarcode(input: { barcode: string; productId: number; multiplier: number; label?: string | null }) {
+/** Thrown when the check digit is wrong; the scanner may save it anyway after the user confirms */
+export class ChecksumError extends Error {
+	checksum = true;
+}
+
+export async function learnBarcode(input: {
+	barcode: string;
+	productId: number;
+	multiplier: number;
+	label?: string | null;
+	allowBadChecksum?: boolean;
+}) {
 	const barcode = normalizeBarcode(input.barcode);
 	const multiplier = Math.trunc(input.multiplier);
 	if (!barcode || multiplier < 1) throw new Error('Neplatný kód nebo násobitel');
+	const problem = eanProblem(barcode);
+	if (problem) throw new Error(problem);
+	if (!input.allowBadChecksum && !eanChecksumOk(barcode)) throw new ChecksumError(CHECKSUM_MSG);
 	const [row] = await db
 		.insert(productBarcodes)
 		.values({ barcode, productId: input.productId, multiplier, label: input.label || null, syncedToPohoda: false })
@@ -279,6 +295,22 @@ export async function revertSwapOrderItem(orderId: number, itemId: number) {
 
 	await refreshOrderStatus(orderId);
 	return { ok: true, message: 'Vrácen původní produkt' };
+}
+
+/**
+ * Takes a finished order back out of the queue ("Dokončit" undone), so it can be picked again.
+ * Refused once the výdejka exists or while it is being created.
+ */
+export async function reopenOrder(orderId: number) {
+	if (isOrderSending(orderId)) throw new Error('Výdejka se právě vytváří – počkej, až doběhne');
+	const [o] = await db
+		.update(orders)
+		.set({ completedAt: null })
+		.where(and(eq(orders.id, orderId), sql`${orders.status} <> 'SYNCED_TO_POHODA'`))
+		.returning({ orderNumber: orders.orderNumber });
+	if (!o) throw new Error('Objednávka už je v Pohodě vyřízená – nejde vrátit');
+	await refreshOrderStatus(orderId);
+	return o;
 }
 
 async function refreshOrderStatus(orderId: number) {

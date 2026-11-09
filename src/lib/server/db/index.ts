@@ -250,6 +250,9 @@ const initPromise = pglite
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS rate_amount integer;
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS no_vat boolean NOT NULL DEFAULT false;
 		ALTER TABLE partners ADD COLUMN IF NOT EXISTS last_no_vat boolean;
+		-- labels left over from a changed piece count ("Krabice 12ks" on 1 piece, "Kus" on a box)
+		UPDATE product_barcodes SET label = 'Kus' WHERE multiplier = 1 AND label ~* '^krabice *[0-9]+ *ks$';
+		UPDATE product_barcodes SET label = 'Krabice ' || multiplier || 'ks' WHERE multiplier > 1 AND label ~* '^kus';
 		CREATE TABLE IF NOT EXISTS receiving_draft_ops (
 			op_id varchar(64) PRIMARY KEY,
 			draft_id integer NOT NULL,

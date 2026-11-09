@@ -12,6 +12,8 @@ export const ACTION_LABELS: Record<string, string> = {
 	pick_swap: 'Vychystávání – záměna',
 	pick_revert: 'Vychystávání – zpět záměna',
 	order_complete: 'Objednávka dokončena',
+	order_reopen: 'Objednávka vrácena do vychystávání',
+	prijemka_reopen: 'Příjemka vrácena k úpravě',
 	receiving: 'Příjemka',
 	pos_sale: 'Prodej (POS)',
 	ean_add: 'EAN přidán',

@@ -3,6 +3,7 @@
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import EanCheckMenu from '$lib/components/EanCheckMenu.svelte';
+	import { CHECKSUM_MSG, eanChecksumOk, eanProblem } from '$lib/ean';
 
 	let { data } = $props();
 	type P = (typeof data.products)[number];
@@ -14,6 +15,8 @@
 	let assigning = $state<P | null>(null);
 	let busy = $state(false);
 	let lastMsg = $state('');
+	/** a code with a wrong check digit is saved only when scanned twice in a row */
+	let checksumArmed = '';
 
 	const visible = $derived.by(() => {
 		const q = search.trim().toLowerCase();
@@ -31,13 +34,26 @@
 	async function assign(code: string) {
 		const p = assigning;
 		if (!p || busy) return;
+		const bad = eanProblem(code);
+		if (bad) {
+			error(bad);
+			return;
+		}
+		const allowBadChecksum = !eanChecksumOk(code) && checksumArmed === code;
+		if (!eanChecksumOk(code) && !allowBadChecksum) {
+			checksumArmed = code;
+			buzz();
+			lastMsg = `⚠ ${code}: ${CHECKSUM_MSG} Když sedí, pípni ho znovu.`;
+			return;
+		}
+		checksumArmed = '';
 		busy = true;
 		try {
 			const r = await (
 				await fetch('/api/barcodes', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ barcode: code, productId: p.id, multiplier: 1, label: 'Kus' })
+					body: JSON.stringify({ barcode: code, productId: p.id, multiplier: 1, label: 'Kus', allowBadChecksum })
 				})
 			).json();
 			if (!r.ok) {
@@ -72,7 +88,7 @@
 	});
 </script>
 
-<div class="flex h-dvh flex-col bg-black">
+<div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
 			<a href="/lookup" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>

@@ -8,7 +8,8 @@
  */
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
-import { partners, products, receivingDraftItems, receivingDraftOps, receivingDrafts } from './db/schema';
+import { partners, products, receivingDraftItems, receivingDraftOps, receivingDrafts, receivingQueue } from './db/schema';
+import { isPrijemkaSending } from './sending';
 import { enqueuePrijemka, type ReceivingCurrency, type ReceivingItem } from './pohoda';
 import { invalidateSearchIndex } from './search';
 import type { Operator } from './auth';
@@ -263,6 +264,47 @@ export async function finishDraft(draftId: number, op: Operator | null, currency
 			.set({ status: 'done', queueId: row.id, finishedBy: who(op), finishedAt: new Date(), updatedAt: new Date() })
 			.where(eq(receivingDrafts.id, draftId));
 		return { already: false, queueId: row.id, draft, items };
+	});
+	invalidateSearchIndex();
+	return result;
+}
+
+/**
+ * Takes a finished příjemka back out of the queue and opens it again for editing (with all its lines).
+ * The pieces added to the scanner's stock at "Dokončit" are taken off again.
+ */
+export async function reopenQueuedPrijemka(queueId: number) {
+	if (isPrijemkaSending(queueId)) throw new DraftError('Příjemka se právě odesílá do Pohody – počkej, až doběhne', 409);
+	const result = await db.transaction(async (tx) => {
+		const [q] = await tx.select().from(receivingQueue).where(eq(receivingQueue.id, queueId)).limit(1);
+		if (!q) throw new DraftError('Příjemka už ve frontě není', 404);
+		if (q.syncedToPohoda) throw new DraftError('Příjemka už je v Pohodě – oprav ji tam', 409);
+		if (q.uncertain)
+			throw new DraftError('Minulé odeslání skončilo bez odpovědi – nejdřív v Pohodě zkontroluj, jestli příjemka nevznikla', 409);
+		const [draft] = await tx
+			.select()
+			.from(receivingDrafts)
+			.where(and(eq(receivingDrafts.queueId, queueId), eq(receivingDrafts.status, 'done')))
+			.limit(1);
+		if (!draft) throw new DraftError('Tahle příjemka je ze starší verze aplikace a nejde vrátit k úpravě', 409);
+
+		let items: ReceivingItem[] = [];
+		try {
+			items = JSON.parse(q.itemsJson);
+		} catch {}
+		for (const it of items) {
+			if (it.productId > 0)
+				await tx
+					.update(products)
+					.set({ stockQuantity: sql`${products.stockQuantity} - ${it.qty}` })
+					.where(eq(products.id, it.productId));
+		}
+		await tx.delete(receivingQueue).where(eq(receivingQueue.id, queueId));
+		await tx
+			.update(receivingDrafts)
+			.set({ status: 'open', queueId: null, finishedBy: null, finishedAt: null, updatedAt: new Date() })
+			.where(eq(receivingDrafts.id, draft.id));
+		return { draftId: draft.id, partnerName: draft.partnerName };
 	});
 	invalidateSearchIndex();
 	return result;
