@@ -2,7 +2,7 @@ import { json } from '@sveltejs/kit';
 import { and, eq } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { posPayments } from '$lib/server/db/schema';
-import { findPayment, recentTransactions } from '$lib/server/fio';
+import { findPayment, fioWaitMs, recentTransactions } from '$lib/server/fio';
 import { logActivity } from '$lib/server/auth';
 
 const CHECK_MINUTES = 20;
@@ -11,7 +11,8 @@ const FIRST_CHECK_AFTER_MS = 15_000;
 const load = (vs: string) => db.select().from(posPayments).where(eq(posPayments.vs, vs)).limit(1).then((r) => r[0]);
 
 /** Payment status; while waiting, looks for the transfer in the (cached) Fio movements */
-export const GET = async ({ params }) => {
+/** ?now=1 = the cashier tapped "Zkontrolovat teď": skip the initial 15 s wait */
+export const GET = async ({ params, url }) => {
 	const p = await load(params.vs);
 	if (!p) return json({ ok: false, error: 'Platba nenalezena' }, { status: 404 });
 
@@ -21,7 +22,7 @@ export const GET = async ({ params }) => {
 	let checkedAt: Date | null = null;
 
 	// Fio allows one request per 30 s – do not spend it before the customer can have paid
-	const tooEarly = Date.now() - p.createdAt.getTime() < FIRST_CHECK_AFTER_MS;
+	const tooEarly = url.searchParams.get('now') !== '1' && Date.now() - p.createdAt.getTime() < FIRST_CHECK_AFTER_MS;
 
 	if (p.status === 'waiting' && !expired && !tooEarly) {
 		const tx = await findPayment(p.vs, p.amount, p.createdAt);
@@ -36,7 +37,9 @@ export const GET = async ({ params }) => {
 			status = 'paid';
 		}
 	}
-	return json({ ok: true, vs: p.vs, amount: p.amount, status, expired, bankError, checkedAt });
+	// seconds until Fio allows the next check (its limit: 1 request / 30 s)
+	const nextCheckIn = Math.ceil(fioWaitMs() / 1000);
+	return json({ ok: true, vs: p.vs, amount: p.amount, status, expired, bankError, checkedAt, nextCheckIn });
 };
 
 /** {action:'cancel'} or {action:'manual'} (cashier confirms the payment by hand) */

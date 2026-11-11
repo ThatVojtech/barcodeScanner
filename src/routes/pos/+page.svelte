@@ -282,8 +282,14 @@
 		expired: boolean;
 		bankError: string | null;
 		checkedAt: string | null;
+		/** seconds until Fio allows the next check, as of the last answer */
+		nextCheckIn?: number;
 	};
 	let qrPay = $state<QrPay | null>(null);
+	// "Zkontrolovat teď": runs at the first moment Fio allows it (it takes 1 request / 30 s)
+	let qrCheckAt = $state<number | null>(null);
+	let qrNextAt = $state<number | null>(null);
+	let qrCheckTimer: ReturnType<typeof setTimeout> | undefined;
 	let qrStarting = $state(false);
 	let qrManualArmed = $state(false);
 	let qrCheckoutStarted = false;
@@ -317,18 +323,29 @@
 		}
 	}
 
-	async function pollQr() {
+	async function pollQr(now = false) {
 		const p = qrPay;
 		if (!p || p.status !== 'waiting') return;
 		try {
-			const r = await (await fetch(`/api/pos/qr/${p.vs}`)).json();
+			const r = await (await fetch(`/api/pos/qr/${p.vs}${now ? '?now=1' : ''}`)).json();
 			if (!r.ok || qrPay?.vs !== p.vs || qrPay.status !== 'waiting') return;
 			qrPay.status = r.status;
 			qrPay.expired = r.expired;
 			qrPay.bankError = r.bankError;
 			qrPay.checkedAt = r.checkedAt;
+			qrNextAt = Date.now() + (r.nextCheckIn ?? 0) * 1000;
 			if (r.status === 'paid') onQrPaid();
 		} catch {}
+	}
+
+	function checkQrNow() {
+		clearTimeout(qrCheckTimer);
+		const wait = Math.max(0, (qrNextAt ?? 0) - Date.now());
+		qrCheckAt = Date.now() + wait;
+		qrCheckTimer = setTimeout(async () => {
+			await pollQr(true);
+			qrCheckAt = null;
+		}, wait + 300);
 	}
 
 	function onQrPaid() {
@@ -377,11 +394,13 @@
 	// Poll every 5 s while waiting (the server asks Fio at most every 31 s)
 	$effect(() => {
 		if (qrPay?.status !== 'waiting') return;
-		const poll = setInterval(pollQr, 5000);
+		const poll = setInterval(() => pollQr(), 5000);
 		const tick = setInterval(() => (nowTick = Date.now()), 1000);
 		return () => {
 			clearInterval(poll);
 			clearInterval(tick);
+			clearTimeout(qrCheckTimer);
+			qrCheckAt = null;
 		};
 	});
 
@@ -1317,6 +1336,17 @@
 				</div>
 			{/if}
 			<div class="mt-auto flex flex-col gap-1.5">
+				{#if !qrPay.expired}
+					{@const waitS = qrCheckAt !== null ? Math.max(0, Math.ceil((qrCheckAt - nowTick) / 1000)) : null}
+					{@const nextS = qrNextAt !== null ? Math.max(0, Math.ceil((qrNextAt - nowTick) / 1000)) : null}
+					<button class="btn bg-blue-600 py-3 text-base font-black text-white" disabled={qrCheckAt !== null} onclick={checkQrNow}>
+						{#if waitS !== null}
+							{waitS > 0 ? `Zkontroluji za ${waitS} s (limit banky)…` : 'Kontroluji banku…'}
+						{:else}
+							🔄 Zkontrolovat platbu teď{nextS ? ` · banka dovolí za ${nextS} s` : ''}
+						{/if}
+					</button>
+				{/if}
 				<button
 					class="btn py-3 text-base font-black text-white {qrManualArmed ? 'bg-amber-600' : 'bg-gray-700'}"
 					onclick={manualConfirmTap}

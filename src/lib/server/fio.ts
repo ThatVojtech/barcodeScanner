@@ -92,6 +92,9 @@ async function refresh() {
 }
 
 /** Last 30 days of movements, newest first; hits Fio at most once per 31 s (shared cache) */
+/** Milliseconds until Fio allows the next request (0 = now) */
+export const fioWaitMs = () => Math.max(0, cache.lastAttempt + MIN_INTERVAL - Date.now());
+
 export async function recentTransactions(): Promise<FioResult> {
 	if (!cache.inflight && Date.now() - cache.lastAttempt >= MIN_INTERVAL) {
 		cache.lastAttempt = Date.now();
