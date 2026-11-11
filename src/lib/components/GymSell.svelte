@@ -41,6 +41,10 @@
 	let cashBusy = $state(false);
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let tick = 0;
+	// last time the gym web was asked to pull payments from its Fio (its limit: 1 request / 30 s)
+	let lastSyncAt = $state(0);
+	let checking = $state(false);
+	let nowTick = $state(Date.now());
 
 	onMount(() => {
 		isStudent = !!customer.isStudent;
@@ -120,7 +124,10 @@
 			const data = await res.json();
 			if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
 			status = data.order;
-			if (sync) syncNote = 'banka zkontrolována ' + new Date().toLocaleTimeString('cs-CZ');
+			if (sync) {
+				lastSyncAt = Date.now();
+				syncNote = 'banka zkontrolována ' + new Date().toLocaleTimeString('cs-CZ');
+			}
 			if (status?.status === 'PAID') markPaid();
 		} catch (e) {
 			syncNote = 'chyba: ' + (e as Error).message;
@@ -128,6 +135,25 @@
 			polling = false;
 		}
 	}
+
+	/** "Zkontrolovat platbu teď": the gym web runs its reconciler now (same as its button) */
+	async function checkNow() {
+		if (checking) return;
+		checking = true;
+		const wait = Math.max(0, lastSyncAt + 31_000 - Date.now());
+		if (wait) await new Promise((r) => setTimeout(r, wait));
+		// a regular poll may be running – wait for it so this one isn't skipped
+		while (polling) await new Promise((r) => setTimeout(r, 200));
+		tick = 0; // the next automatic sync comes 30 s after this one
+		await poll(true);
+		checking = false;
+	}
+
+	$effect(() => {
+		if (step !== 'qr') return;
+		const t = setInterval(() => (nowTick = Date.now()), 1000);
+		return () => clearInterval(t);
+	});
 
 	function markPaid() {
 		clearInterval(pollTimer);
@@ -227,6 +253,16 @@
 			{/if}
 			{#if waitedSec >= 180}<div class="mt-1 text-center text-xs text-gray-400">Až platba dorazí, gym web ji připíše sám – okno můžeš zavřít.</div>{/if}
 			{#if error}<div class="mt-2 rounded bg-red-900/60 p-2 text-sm">{error}</div>{/if}
+		</div>
+		{@const waitS = Math.max(0, Math.ceil((lastSyncAt + 31_000 - nowTick) / 1000))}
+		<div class="px-2.5">
+			<button class="btn w-full bg-blue-600 py-3 font-black" disabled={checking} onclick={checkNow}>
+				{#if checking}
+					{waitS > 0 ? `Zkontroluji za ${waitS} s (limit banky)…` : 'Kontroluji banku…'}
+				{:else}
+					🔄 Zkontrolovat platbu teď{waitS > 0 ? ` · banka dovolí za ${waitS} s` : ''}
+				{/if}
+			</button>
 		</div>
 		<div class="grid grid-cols-2 gap-2 p-2.5">
 			<button class="btn bg-gray-800" onclick={close}>Zavřít (0)</button>
