@@ -6,6 +6,7 @@ import { ADMIN_COOKIE, deleteSession, isValidPin, pinConflict } from '$lib/serve
 import { ACTION_LABELS, logFilter, pragueTime } from '$lib/server/activity';
 import { backupDir, createBackup, listBackups } from '$lib/server/backup';
 import { getCatalogStatus, runCatalogSync } from '$lib/server/catalog';
+import { latestJobs, printAgentSeen, queueZpl, reprintJob, testLabelZpl } from '$lib/server/printing';
 import {
 	comgateEnabled,
 	latestCardPayments,
@@ -49,6 +50,13 @@ export const load = async ({ url }) => {
 		backups: backups.slice(0, 10).map((b) => ({ name: b.name, sizeMb: (b.size / 1048576).toFixed(1), time: pragueTime(b.createdAt) })),
 		backupCount: backups.length,
 		backupDir: backupDir(),
+		printing: {
+			agent: (() => {
+				const a = printAgentSeen();
+				return a ? { ago: Math.round((Date.now() - a.at.getTime()) / 1000), printer: a.printer, host: a.host } : null;
+			})(),
+			jobs: (await latestJobs(10)).map((j) => ({ ...j, time: pragueTime(j.createdAt) }))
+		},
 		comgate: {
 			enabled: comgateEnabled(),
 			payments: comgateEnabled()
@@ -164,6 +172,15 @@ export const actions = {
 			.then((st) => logActivity(null, 'catalog_sync', null, { feed: st.feed?.items, b2b: st.b2b?.ok, images: st.images?.downloaded, admin: true }))
 			.catch(() => {});
 		return { success: 'Stahuji ceník e-shopu a B2B na pozadí – hotovo za 1–2 minuty' };
+	},
+	// ---------- label printer (Zebra on the warehouse PC)
+	printTest: async () => {
+		await queueZpl('Testovací štítek', testLabelZpl());
+		return { success: 'Testovací štítek je ve frontě – během pár vteřin by měl vyjet ze Zebry' };
+	},
+	reprint: async ({ request }) => {
+		await reprintJob(Number((await request.formData()).get('id')));
+		return { success: 'Štítek znovu ve frontě tisku' };
 	},
 	// ---------- Comgate terminal test (no order, nothing in Pohoda)
 	cgState: async () => {

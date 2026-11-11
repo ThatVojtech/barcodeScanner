@@ -156,6 +156,23 @@ export const cardPayments = pgTable('card_payments', {
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
+/** Labels waiting for the print agent on the warehouse PC (Zebra GK420d) */
+export const printJobs = pgTable('print_jobs', {
+	id: serial('id').primaryKey(),
+	/** what it is, shown in the admin list ("GLS 261014") */
+	title: text('title').notNull(),
+	/** 'zpl' = raw ZPL for the Zebra */
+	kind: varchar('kind', { length: 8 }).notNull().default('zpl'),
+	data: text('data').notNull(),
+	/** queued → taken (agent got it) → done / failed */
+	status: varchar('status', { length: 12 }).notNull().default('queued'),
+	error: text('error'),
+	attempts: integer('attempts').notNull().default(0),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	takenAt: timestamp('taken_at'),
+	doneAt: timestamp('done_at')
+});
+
 export const partners = pgTable('partners', {
 	id: serial('id').primaryKey(),
 	name: text('name').notNull().unique(),

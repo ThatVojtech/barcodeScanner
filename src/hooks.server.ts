@@ -31,7 +31,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// The warehouse app itself runs only on enrolled devices (an admin session on the PC may use it too)
 	event.locals.device = await getDevice(event.cookies.get(DEVICE_COOKIE));
-	const deviceFree = path.startsWith('/admin') || path === '/device' || path === '/api/device/enroll';
+	// the label print agent on the warehouse PC proves itself with PRINT_AGENT_TOKEN instead
+	const deviceFree = path.startsWith('/admin') || path === '/device' || path === '/api/device/enroll' || path.startsWith('/api/print-agent/');
 	if (!deviceFree && !event.locals.device && !event.locals.isAdmin) {
 		if (path.startsWith('/api/')) {
 			return json({ ok: false, deviceBlocked: true, error: 'Zařízení není povoleno' }, { status: 403 });
@@ -41,7 +42,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Every write on the PDA API must come from a logged-in operator
 	const isWrite = event.request.method !== 'GET' && event.request.method !== 'HEAD';
-	const loginFree = path.startsWith('/api/auth/') || path.startsWith('/api/device/');
+	const loginFree = path.startsWith('/api/auth/') || path.startsWith('/api/device/') || path.startsWith('/api/print-agent/');
 	if (isWrite && path.startsWith('/api/') && !loginFree && !event.locals.operator) {
 		return json({ ok: false, needLogin: true, error: 'Nepřihlášen – zadej PIN' }, { status: 401 });
 	}

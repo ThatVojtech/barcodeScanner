@@ -101,6 +101,19 @@ const initPromise = pglite
 		);
 		ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS order_id integer;
 
+		CREATE TABLE IF NOT EXISTS print_jobs (
+			id serial PRIMARY KEY,
+			title text NOT NULL,
+			kind varchar(8) NOT NULL DEFAULT 'zpl',
+			data text NOT NULL,
+			status varchar(12) NOT NULL DEFAULT 'queued',
+			error text,
+			attempts integer NOT NULL DEFAULT 0,
+			created_at timestamp NOT NULL DEFAULT now(),
+			taken_at timestamp,
+			done_at timestamp
+		);
+
 		CREATE TABLE IF NOT EXISTS order_items (
 			id serial PRIMARY KEY,
 			order_id integer NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
