@@ -23,7 +23,9 @@ export const ACTION_LABELS: Record<string, string> = {
 	pohoda_sync_orders: 'Stažení objednávek',
 	pohoda_sync_stock: 'Stažení skladu',
 	catalog_sync: 'Stažení ceníku (e-shop + B2B)',
-	price_update: 'Prodejní cena přepsána v Pohodě'
+	price_update: 'Prodejní cena přepsána v Pohodě',
+	card_payment: 'Platba kartou (terminál)',
+	card_closing: 'Uzávěrka terminálu'
 };
 
 /** Log filter from query params (?op=JN&action=pick_scan&from=2026-10-01&to=2026-10-30), default last 7 days */

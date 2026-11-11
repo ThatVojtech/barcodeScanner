@@ -135,6 +135,25 @@ export const posQueue = pgTable('pos_queue', {
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
+/** Card payments sent to the Comgate terminal (kept so a payment is never lost, even if the scanner reloads) */
+export const cardPayments = pgTable('card_payments', {
+	id: serial('id').primaryKey(),
+	/** pokladna sale; null = test payment from the admin page */
+	saleId: integer('sale_id'),
+	transId: varchar('trans_id', { length: 64 }).unique(),
+	refId: varchar('ref_id', { length: 64 }),
+	/** amount in haléře */
+	price: integer('price').notNull(),
+	/** STARTING (before Comgate answered), PENDING, PAID, CANCELLED, AUTHORIZED, FAILED (Comgate refused to start it) */
+	status: varchar('status', { length: 16 }).notNull().default('STARTING'),
+	reversed: boolean('reversed').notNull().default(false),
+	cardNumber: varchar('card_number', { length: 32 }),
+	error: text('error'),
+	operatorCode: varchar('operator_code', { length: 16 }),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
 export const partners = pgTable('partners', {
 	id: serial('id').primaryKey(),
 	name: text('name').notNull().unique(),

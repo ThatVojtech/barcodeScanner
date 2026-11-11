@@ -6,6 +6,15 @@ import { ADMIN_COOKIE, deleteSession, isValidPin, pinConflict } from '$lib/serve
 import { ACTION_LABELS, logFilter, pragueTime } from '$lib/server/activity';
 import { backupDir, createBackup, listBackups } from '$lib/server/backup';
 import { getCatalogStatus, runCatalogSync } from '$lib/server/catalog';
+import {
+	comgateEnabled,
+	latestCardPayments,
+	refreshCardPayment,
+	reverseCardPayment,
+	startCardPayment,
+	terminalClosing,
+	terminalState
+} from '$lib/server/comgate';
 import { logActivity } from '$lib/server/auth';
 import { devices } from '$lib/server/db/schema';
 import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
@@ -40,6 +49,12 @@ export const load = async ({ url }) => {
 		backups: backups.slice(0, 10).map((b) => ({ name: b.name, sizeMb: (b.size / 1048576).toFixed(1), time: pragueTime(b.createdAt) })),
 		backupCount: backups.length,
 		backupDir: backupDir(),
+		comgate: {
+			enabled: comgateEnabled(),
+			payments: comgateEnabled()
+				? (await latestCardPayments(15)).map((p) => ({ ...p, amount: p.price / 100, time: pragueTime(p.createdAt) }))
+				: []
+		},
 		operators: ops,
 		logs: logs.map((l) => ({ ...l, time: pragueTime(l.createdAt) })),
 		summary,
@@ -149,6 +164,56 @@ export const actions = {
 			.then((st) => logActivity(null, 'catalog_sync', null, { feed: st.feed?.items, b2b: st.b2b?.ok, images: st.images?.downloaded, admin: true }))
 			.catch(() => {});
 		return { success: 'Stahuji ceník e-shopu a B2B na pozadí – hotovo za 1–2 minuty' };
+	},
+	// ---------- Comgate terminal test (no order, nothing in Pohoda)
+	cgState: async () => {
+		try {
+			const t = await terminalState();
+			return { success: `Terminál: ${t.status}${t.status === 'ONLINE' ? ' – připojen' : ''}` };
+		} catch (e) {
+			return fail(502, { error: (e as Error).message });
+		}
+	},
+	cgPay: async ({ request }) => {
+		const fd = await request.formData();
+		const amount = Number(String(fd.get('amount') ?? '1').replace(',', '.'));
+		const refId = `TEST-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}`;
+		try {
+			const p = await startCardPayment({ amountKc: amount, refId });
+			await logActivity(null, 'card_payment', refId, { step: 'test', amount, transId: p.transId });
+			return { success: `Testovací platba ${amount} Kč odeslána na terminál (${p.transId}) – zaplať kartou a pak dej „Zjistit stav“` };
+		} catch (e) {
+			return fail(502, { error: (e as Error).message });
+		}
+	},
+	cgRefresh: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		try {
+			const p = await refreshCardPayment(id);
+			return { success: `Platba ${p.transId}: ${p.status}${p.reversed ? ' (stornovaná)' : ''}${p.error ? ' – ' + p.error : ''}` };
+		} catch (e) {
+			return fail(502, { error: (e as Error).message });
+		}
+	},
+	cgReverse: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		try {
+			const p = await reverseCardPayment(id);
+			await logActivity(null, 'card_payment', p.refId, { step: 'reversed', amount: p.price / 100, transId: p.transId });
+			return { success: `Storno odesláno – stav ${p.status}${p.reversed ? ', stornováno' : ''}` };
+		} catch (e) {
+			return fail(502, { error: (e as Error).message });
+		}
+	},
+	cgClosing: async () => {
+		try {
+			const r = await terminalClosing();
+			await logActivity(null, 'card_closing', String(r.batchNumber), { batch: r.batchData });
+			const t = (r.batchData ?? []).map((b) => `${b.curr}: ${b.debitsCount}× platba ${b.debitsAmount / 100} Kč, ${b.creditsCount}× vratka ${b.creditsAmount / 100} Kč`).join('; ');
+			return { success: `Uzávěrka č. ${r.batchNumber} hotová${t ? ' – ' + t : ''}` };
+		} catch (e) {
+			return fail(502, { error: (e as Error).message });
+		}
 	},
 	logout: async ({ cookies }) => {
 		await deleteSession(cookies.get(ADMIN_COOKIE));

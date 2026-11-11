@@ -85,6 +85,21 @@ const initPromise = pglite
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_type varchar(32);
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS extra_lines jsonb;
 
+		CREATE TABLE IF NOT EXISTS card_payments (
+			id serial PRIMARY KEY,
+			sale_id integer,
+			trans_id varchar(64) UNIQUE,
+			ref_id varchar(64),
+			price integer NOT NULL,
+			status varchar(16) NOT NULL DEFAULT 'STARTING',
+			reversed boolean NOT NULL DEFAULT false,
+			card_number varchar(32),
+			error text,
+			operator_code varchar(16),
+			created_at timestamp NOT NULL DEFAULT now(),
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+
 		CREATE TABLE IF NOT EXISTS order_items (
 			id serial PRIMARY KEY,
 			order_id integer NOT NULL REFERENCES orders(id) ON DELETE CASCADE,

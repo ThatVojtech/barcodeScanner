@@ -11,6 +11,7 @@ import { products, productBarcodes, orders, orderItems, posQueue, partners, rece
 import { signature } from './auth';
 import { isPrijemkaSending, whileSending } from './sending';
 import { eanProblem } from '$lib/ean';
+import { paidCardPaymentForSale } from './comgate';
 
 const NS = {
 	dat: 'http://www.stormware.cz/schema/version_2/data.xsd',
@@ -1059,11 +1060,13 @@ export async function finishPosSale(sale: PosSaleRow) {
 	const found = linkedVydejky(inner)[0] ?? null;
 	let vydNumber = found ? found.number || String(found.id) : '';
 	if (!found) {
+		const card = sale.paymentMethod === 'card' ? await paidCardPaymentForSale(sale.id) : null;
 		const pay = POS_PAY_LABEL[sale.paymentMethod] ?? sale.paymentMethod;
+		const cardNote = card ? ` | Comgate ${card.transId}${card.cardNumber ? ' ' + card.cardNumber : ''}` : '';
 		const vs = sale.variableSymbol;
 		const xml = envelope(
 			`posv-${sale.id}`,
-			`<vyd:vydejka version="2.0"><vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(sale.pohodaOrderNumber ?? '')}</typ:number></typ:sourceDocument></typ:link></vyd:links><vyd:vydejkaHeader>${extIdXml('vyd', vydExt)}<vyd:date>${today()}</vyd:date>${vs ? `<vyd:symPar>${vs}</vyd:symPar>` : ''}<vyd:numberOrder>${esc(sale.pohodaOrderNumber ?? '')}</vyd:numberOrder><vyd:text>${esc(`Prodej na pokladně (${pay}) – obj. ${sale.pohodaOrderNumber}`)}</vyd:text><vyd:paymentType><typ:paymentType>${POS_PAY_TYPE[sale.paymentMethod] ?? 'cash'}</typ:paymentType></vyd:paymentType><vyd:intNote>${esc(`POS Chainway | Platba: ${pay}${vs ? ` | VS: ${vs}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(vydExt)}`)}</vyd:intNote></vyd:vydejkaHeader></vyd:vydejka>`
+			`<vyd:vydejka version="2.0"><vyd:links><typ:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceDocument><typ:number>${esc(sale.pohodaOrderNumber ?? '')}</typ:number></typ:sourceDocument></typ:link></vyd:links><vyd:vydejkaHeader>${extIdXml('vyd', vydExt)}<vyd:date>${today()}</vyd:date>${vs ? `<vyd:symPar>${vs}</vyd:symPar>` : ''}<vyd:numberOrder>${esc(sale.pohodaOrderNumber ?? '')}</vyd:numberOrder><vyd:text>${esc(`Prodej na pokladně (${pay}) – obj. ${sale.pohodaOrderNumber}`)}</vyd:text><vyd:paymentType><typ:paymentType>${POS_PAY_TYPE[sale.paymentMethod] ?? 'cash'}</typ:paymentType></vyd:paymentType><vyd:intNote>${esc(`POS Chainway | Platba: ${pay}${cardNote}${vs ? ` | VS: ${vs}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(vydExt)}`)}</vyd:intNote></vyd:vydejkaHeader></vyd:vydejka>`
 		);
 		const { item } = await pohodaRequest(xml);
 		const d = item?.vydejkaResponse?.producedDetails;

@@ -498,6 +498,91 @@
 		}
 	}
 
+	// ---------- Card terminal (Comgate): amount + order number go to the terminal automatically
+	type CardPay = { id: number; transId: string | null; status: string; reversed: boolean; price: number; error: string | null };
+	let cg = $state<{ enabled: boolean; terminal?: string; error?: string } | null>(null);
+	let cardPay = $state<CardPay | null>(null);
+	let cardBusy = $state(false);
+	let cardMsg = $state('');
+	let cardPoll: ReturnType<typeof setTimeout> | undefined;
+	const fmtKc = (n: number) => n.toLocaleString('cs-CZ', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+
+	// entering the card screen: is the terminal connected, and is a payment of this sale already running?
+	$effect(() => {
+		if (payModal !== 'card' || !sale) return;
+		const saleId = sale.id;
+		cardMsg = '';
+		(async () => {
+			try {
+				const r = await (await fetch(`/api/comgate/status?saleId=${saleId}`)).json();
+				if (sale?.id !== saleId) return;
+				cg = { enabled: Boolean(r.enabled), terminal: r.terminal, error: r.error };
+				if (r.payment) {
+					cardPay = r.payment;
+					watchCard();
+				}
+			} catch {
+				cg = { enabled: false };
+			}
+		})();
+		return () => clearTimeout(cardPoll);
+	});
+
+	async function sendToTerminal() {
+		if (!sale || cardBusy) return;
+		cardBusy = true;
+		cardMsg = '';
+		try {
+			const r = await (
+				await fetch('/api/comgate/payment', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ saleId: sale.id })
+				})
+			).json();
+			if (!r.ok) {
+				cardMsg = r.error;
+				error(r.error);
+				return;
+			}
+			cardPay = r.payment;
+			watchCard();
+		} catch (e) {
+			cardMsg = 'Chyba spojení: ' + (e as Error).message;
+			error(cardMsg);
+		} finally {
+			cardBusy = false;
+		}
+	}
+
+	/** Asks for the result every 1.5 s until the customer has paid or the payment failed */
+	function watchCard() {
+		clearTimeout(cardPoll);
+		const p = cardPay;
+		if (!p) return;
+		if (p.status === 'PAID' && !p.reversed) {
+			cardMsg = '✔ Zaplaceno kartou';
+			if (!submittingOrder) paySale('card');
+			return;
+		}
+		if (p.status === 'CANCELLED' || p.status === 'FAILED' || p.reversed) {
+			cardMsg = `Platba neproběhla${p.error ? ': ' + p.error : ''} – zkus to znovu nebo jinou platbu`;
+			buzz();
+			cardPay = null;
+			return;
+		}
+		cardPoll = setTimeout(async () => {
+			if (payModal !== 'card' || cardPay?.id !== p.id) return;
+			try {
+				const r = await (await fetch(`/api/comgate/payment/${p.id}`)).json();
+				if (r.ok && cardPay?.id === p.id) cardPay = r.payment;
+			} catch {
+				// network hiccup: just ask again
+			}
+			if (cardPay?.id === p.id) watchCard();
+		}, 1500);
+	}
+
 	/** Step 2: payment confirmed → výdejka in Pohoda */
 	async function paySale(method: 'cash' | 'card' | 'qr') {
 		if (!sale || submittingOrder) return;
@@ -523,6 +608,8 @@
 			payModal = '';
 			cashGiven = null;
 			qrPay = null;
+			cardPay = null;
+			cardMsg = '';
 			sale = null;
 			saveSale();
 			ok();
@@ -1033,38 +1120,79 @@
 
 <!-- Card: the order number goes into the terminal -->
 {#if payModal === 'card' && sale}
+	{@const live = cardPay && (cardPay.status === 'PENDING' || cardPay.status === 'STARTING' || cardPay.status === 'PAID')}
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-black">💳 Platba kartou</h2>
-			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (payModal = 'choose')}>← Jiná platba</button>
+			{#if !live}
+				<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (payModal = 'choose')}>← Jiná platba</button>
+			{/if}
 		</div>
 		<div class="flex flex-col gap-3 text-center">
 			<div class="rounded-xl bg-gray-900 p-3">
-				<div class="text-xs text-gray-400">Částka do terminálu</div>
-				<div class="text-4xl font-black text-white">{fmtRound(sale.total)} Kč</div>
+				<div class="text-xs text-gray-400">Částka</div>
+				<div class="text-4xl font-black text-white">
+					{cg?.enabled ? `${fmtKc(cardPay ? cardPay.price / 100 : sale.total)} Kč` : `${fmtRound(sale.total)} Kč`}
+				</div>
+				{#if sale.vs}<div class="mt-1 font-mono text-sm text-gray-400">obj. {sale.vs}</div>{/if}
 			</div>
-			{#if sale.vs}
+			{#if cg?.enabled}
+				{#if live}
+					<div class="rounded-xl bg-indigo-950 p-4 ring-1 ring-indigo-500/50">
+						<div class="text-2xl font-black text-indigo-200">{cardPay?.status === 'PAID' ? '✔ Zaplaceno' : '⏳ Zákazník platí na terminálu…'}</div>
+						<div class="mt-1 text-xs text-indigo-300/80">
+							{cardPay?.status === 'PAID' ? 'Zapisuji výdejku…' : 'Částka a číslo objednávky jsou v terminálu. Zrušit jde jen na terminálu.'}
+						</div>
+					</div>
+				{:else if cg.terminal && cg.terminal !== 'ONLINE'}
+					<div class="rounded-xl bg-amber-950/60 p-2 text-xs font-bold text-amber-300">
+						⚠ Terminál hlásí: {cg.terminal === 'BUSY' ? 'zaneprázdněn' : cg.terminal === 'OFFLINE' ? 'nepřipojen' : cg.terminal}{cg.error ? ` – ${cg.error}` : ''}
+					</div>
+				{/if}
+				{#if cardMsg}
+					<div class="rounded-xl p-2 text-sm font-bold {cardMsg.startsWith('✔') ? 'bg-emerald-900/60 text-emerald-200' : 'bg-red-900/60 text-red-200'}">{cardMsg}</div>
+				{/if}
+			{:else if sale.vs}
 				<div class="rounded-xl bg-gray-900 p-3">
 					<div class="text-xs text-gray-400">Do terminálu zadej číslo</div>
 					<div class="font-mono text-4xl font-black tracking-wider text-white">{sale.vs}</div>
 				</div>
 			{/if}
 		</div>
-		<button
-			class="btn py-4 text-lg font-black {cardArmed ? 'bg-amber-600' : 'bg-indigo-600'}"
-			disabled={submittingOrder}
-			onclick={() => {
-				if (!cardArmed) {
-					cardArmed = true;
-					setTimeout(() => (cardArmed = false), 4000);
-					return;
-				}
-				cardArmed = false;
-				paySale('card');
-			}}
-		>
-			{submittingOrder ? 'Zapisuji…' : cardArmed ? 'Terminál schválil? Ťukni znovu' : '✔ Zaplaceno kartou'}
-		</button>
+		<div class="flex flex-col gap-1.5">
+			{#if cardPay?.status === 'PAID' && !cardPay.reversed && !submittingOrder}
+				<!-- paid, but writing the výdejka failed (e.g. Pohoda down): try again, the money is already in -->
+				<button class="btn bg-emerald-600 py-4 text-lg font-black" onclick={() => paySale('card')}>Dokončit prodej (zapsat výdejku)</button>
+			{/if}
+			{#if cg?.enabled && !live}
+				<button class="btn bg-indigo-600 py-4 text-lg font-black" disabled={cardBusy || submittingOrder} onclick={sendToTerminal}>
+					{cardBusy ? 'Posílám na terminál…' : '💳 Poslat na terminál'}
+				</button>
+			{/if}
+			{#if !live}
+				<button
+					class="btn {cg?.enabled ? 'bg-gray-800 py-2 text-xs' : 'py-4 text-lg font-black'} {cardArmed ? 'bg-amber-600' : cg?.enabled ? '' : 'bg-indigo-600'}"
+					disabled={submittingOrder}
+					onclick={() => {
+						if (!cardArmed) {
+							cardArmed = true;
+							setTimeout(() => (cardArmed = false), 4000);
+							return;
+						}
+						cardArmed = false;
+						paySale('card');
+					}}
+				>
+					{submittingOrder
+						? 'Zapisuji…'
+						: cardArmed
+							? 'Terminál schválil? Ťukni znovu'
+							: cg?.enabled
+								? 'Zaplaceno ručně na terminálu (bez propojení)'
+								: '✔ Zaplaceno kartou'}
+				</button>
+			{/if}
+		</div>
 	</div>
 {/if}
 

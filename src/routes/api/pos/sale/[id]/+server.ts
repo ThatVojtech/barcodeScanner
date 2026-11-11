@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { payPosSale, cancelPosSale, checkPohodaStatus, POS_PAY_LABEL } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
 import { setPosPaymentMethod, type PosMethod } from '$lib/server/pos';
+import { liveCardPaymentForSale } from '$lib/server/comgate';
 
 /**
  * POS step 2:
@@ -13,6 +14,21 @@ export const POST = async ({ params, request, locals }) => {
 	const id = Number(params.id);
 	const b = await request.json().catch(() => ({}));
 	try {
+		// a card payment sent to the terminal (or already paid) blocks other changes of the sale
+		if (b.action === 'cancel' || (b.action === 'method' && b.method !== 'card') || (b.action === 'pay' && b.method !== 'card')) {
+			const live = await liveCardPaymentForSale(id);
+			if (live)
+				return json(
+					{
+						ok: false,
+						error:
+							live.status === 'PAID'
+								? 'Kartou už je zaplaceno – nejdřív platbu kartou stornuj'
+								: 'Platba kartou ještě běží na terminálu – počkej na výsledek'
+					},
+					{ status: 409 }
+				);
+		}
 		if (b.action === 'pay') {
 			const method = (['cash', 'card', 'qr'].includes(b.method) ? b.method : 'cash') as 'cash' | 'card' | 'qr';
 			const r = await payPosSale(id, method, await checkPohodaStatus());
