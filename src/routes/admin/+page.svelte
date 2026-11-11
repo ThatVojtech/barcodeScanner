@@ -146,6 +146,9 @@
 			<form method="POST" action="?/backup" use:enhance>
 				<button class="btn bg-blue-700 px-3 py-1.5 text-xs">Zálohovat teď</button>
 			</form>
+			<form method="POST" action="?/catalog" use:enhance>
+				<button class="btn bg-emerald-700 px-3 py-1.5 text-xs">Stáhnout ceník e-shopu</button>
+			</form>
 		</div>
 		<p class="text-xs text-gray-400">
 			Automaticky jednou denně (při běžícím serveru), drží se posledních 30. Složka: <span class="font-mono">{data.backupDir}</span>

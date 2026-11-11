@@ -5,6 +5,8 @@ import { activityLog, operators } from '$lib/server/db/schema';
 import { ADMIN_COOKIE, deleteSession, isValidPin, pinConflict } from '$lib/server/auth';
 import { ACTION_LABELS, logFilter, pragueTime } from '$lib/server/activity';
 import { backupDir, createBackup, listBackups } from '$lib/server/backup';
+import { getCatalogStatus, runCatalogSync } from '$lib/server/catalog';
+import { logActivity } from '$lib/server/auth';
 import { devices } from '$lib/server/db/schema';
 import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
 
@@ -139,6 +141,14 @@ export const actions = {
 		} catch (e) {
 			return fail(500, { error: 'Záloha selhala: ' + (e as Error).message });
 		}
+	},
+	catalog: async () => {
+		if ((await getCatalogStatus()).running) return { success: 'Ceník se už stahuje' };
+		// runs in the background (a minute or two), like the button in Synchronizace
+		runCatalogSync()
+			.then((st) => logActivity(null, 'catalog_sync', null, { feed: st.feed?.items, b2b: st.b2b?.ok, images: st.images?.downloaded, admin: true }))
+			.catch(() => {});
+		return { success: 'Stahuji ceník e-shopu a B2B na pozadí – hotovo za 1–2 minuty' };
 	},
 	logout: async ({ cookies }) => {
 		await deleteSession(cookies.get(ADMIN_COOKIE));
