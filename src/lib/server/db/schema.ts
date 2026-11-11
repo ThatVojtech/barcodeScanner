@@ -156,6 +156,22 @@ export const cardPayments = pgTable('card_payments', {
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
+/** Customers' phone numbers from all orders – served to phones as a CardDAV address book */
+export const customerContacts = pgTable('customer_contacts', {
+	/** phone in +420… form, one contact per number */
+	phone: varchar('phone', { length: 32 }).primaryKey(),
+	company: text('company'),
+	name: text('name'),
+	email: text('email'),
+	street: text('street'),
+	city: text('city'),
+	zip: varchar('zip', { length: 16 }),
+	ico: varchar('ico', { length: 32 }),
+	lastOrder: varchar('last_order', { length: 64 }),
+	lastOrderDate: varchar('last_order_date', { length: 16 }),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
 /** Parcels created at a carrier for a picking order (GLS for now) */
 export const shipments = pgTable('shipments', {
 	id: serial('id').primaryKey(),

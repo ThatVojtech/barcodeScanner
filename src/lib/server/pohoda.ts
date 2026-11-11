@@ -12,6 +12,7 @@ import { signature } from './auth';
 import { isPrijemkaSending, whileSending } from './sending';
 import { eanProblem } from '$lib/ean';
 import { cardPaymentForOrder, paidCardPaymentForSale } from './comgate';
+import { upsertContacts } from './contacts';
 
 const NS = {
 	dat: 'http://www.stormware.cz/schema/version_2/data.xsd',
@@ -555,6 +556,28 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		);
 		const { item } = await pohodaRequest(xml);
 		list = item?.listOrder?.order ?? [];
+	}
+
+	// every customer's phone from all these orders (done ones too) → address book for the phones
+	try {
+		await upsertContacts(
+			list.flatMap((o) => {
+				const h = o.orderHeader ?? {};
+				const a = h.partnerIdentity?.address ?? {};
+				const ship = h.partnerIdentity?.shipToAddress ?? {};
+				const order = str(h.number?.numberRequested ?? h.number);
+				const date = str(h.date);
+				const billPhones = [str(a.mobilPhone), str(a.phone)].filter(Boolean);
+				// a delivery phone belongs to the delivery address (gift / other recipient), not to the buyer
+				const shipPhones = [str(ship.mobilPhone), str(ship.phone)].filter((p) => p && !billPhones.includes(p));
+				return [
+					{ phones: billPhones, company: str(a.company), name: str(a.name), email: str(a.email), street: str(a.street), city: str(a.city), zip: str(a.zip), ico: str(a.ico), order, date },
+					{ phones: shipPhones, company: str(ship.company), name: str(ship.name), email: str(ship.email), street: str(ship.street), city: str(ship.city), zip: str(ship.zip), ico: '', order, date }
+				];
+			})
+		);
+	} catch (e) {
+		console.error('[contacts]', (e as Error).message);
 	}
 
 	const all = await db.select({ id: products.id, pohodaId: products.pohodaId, code: products.code }).from(products);

@@ -7,6 +7,9 @@ import { ACTION_LABELS, logFilter, pragueTime } from '$lib/server/activity';
 import { backupDir, createBackup, listBackups } from '$lib/server/backup';
 import { getCatalogStatus, runCatalogSync } from '$lib/server/catalog';
 import { latestJobs, printAgentSeen, queueZpl, reprintJob, testLabelZpl } from '$lib/server/printing';
+import { contactCount } from '$lib/server/contacts';
+import { syncOpenOrdersFromPohoda } from '$lib/server/pohoda';
+import { env } from '$env/dynamic/private';
 import {
 	comgateEnabled,
 	latestCardPayments,
@@ -21,6 +24,7 @@ import { devices } from '$lib/server/db/schema';
 import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
 
 export const load = async ({ url }) => {
+	const davUrl = `${url.origin}/dav/`;
 	const f = logFilter(url);
 	const [ops, logs, summary, backups, devs] = await Promise.all([
 		db
@@ -51,6 +55,7 @@ export const load = async ({ url }) => {
 		backups: backups.slice(0, 10).map((b) => ({ name: b.name, sizeMb: (b.size / 1048576).toFixed(1), time: pragueTime(b.createdAt) })),
 		backupCount: backups.length,
 		backupDir: backupDir(),
+		contacts: { count: await contactCount(), url: davUrl, user: 'wms', password: env.CARDDAV_PASSWORD ?? '' },
 		printing: {
 			agent: (() => {
 				const a = printAgentSeen();
@@ -181,6 +186,14 @@ export const actions = {
 			.then((st) => logActivity(null, 'catalog_sync', null, { feed: st.feed?.items, b2b: st.b2b?.ok, images: st.images?.downloaded, admin: true }))
 			.catch(() => {});
 		return { success: 'Stahuji ceník e-shopu a B2B na pozadí – hotovo za 1–2 minuty' };
+	},
+	contactsSync: async () => {
+		try {
+			const r = await syncOpenOrdersFromPohoda();
+			return { success: `Staženo ${r.received} objednávek z Pohody – kontakty: ${await contactCount()}` };
+		} catch (e) {
+			return fail(502, { error: 'Pohoda: ' + (e as Error).message });
+		}
 	},
 	// ---------- label printer (Zebra on the warehouse PC)
 	printTest: async () => {

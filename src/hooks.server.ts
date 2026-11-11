@@ -5,6 +5,7 @@ import { ADMIN_COOKIE, OPERATOR_COOKIE, getSession, purgeExpiredSessions } from 
 import { startBackupSchedule } from '$lib/server/backup';
 import { startCatalogSchedule } from '$lib/server/catalog';
 import { DEVICE_COOKIE, getDevice } from '$lib/server/devices';
+import { handleDav } from '$lib/server/carddav';
 
 startBackupSchedule();
 startCatalogSchedule();
@@ -23,6 +24,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.isAdmin = Boolean(adminSession?.isAdmin);
 
 	const path = event.url.pathname;
+
+	// customer address book for phones (CardDAV) – its own login, no device / PIN
+	if (path.startsWith('/dav/') || path === '/dav' || path.startsWith('/.well-known/carddav')) {
+		return handleDav(event.request, path);
+	}
 
 	// Admin area (PC): password-protected
 	if (path.startsWith('/admin') && path !== '/admin/login' && !event.locals.isAdmin) {
