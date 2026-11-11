@@ -32,6 +32,10 @@
 		activeItems.length > 0 && activeItems.every((i) => i.pickedQty >= i.requestedQty)
 	);
 	const locked = $derived(order.status === 'SYNCED_TO_POHODA');
+	// lines not picked in full (customer gets fewer pieces)
+	const short = $derived(activeItems.filter((i) => i.pickedQty < i.requestedQty));
+	const anyPicked = $derived(activeItems.some((i) => i.pickedQty > 0));
+	let shortConfirm = $state(false);
 
 	async function post(body: object) {
 		busy = true;
@@ -187,8 +191,9 @@
 		if (n > 1 && lastCode) await scan(lastCode, n - 1);
 	}
 
-	async function complete() {
-		if (!confirm('Dokončit vychystání? Objednávka půjde do fronty a výdejka se vytvoří ze Synchronizace.')) return;
+	async function complete(confirmed = false) {
+		if (!confirmed && !confirm('Dokončit vychystání? Objednávka půjde do fronty a výdejka se vytvoří ze Synchronizace.')) return;
+		shortConfirm = false;
 		busy = true;
 		const r = await (await fetch(`/api/picking/${order.id}/complete`, { method: 'POST' })).json();
 		busy = false;
@@ -200,7 +205,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -434,8 +439,12 @@
 	</div>
 
 	{#if done && !locked}
-		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={complete}>
+		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={() => complete()}>
 			✔ Hotovo → Pohoda
+		</button>
+	{:else if anyPicked && !locked}
+		<button class="btn mt-auto bg-amber-600 py-3 text-base font-black text-black" disabled={busy} onclick={() => (shortConfirm = true)}>
+			✔ Dokončit s chybějícími kusy ({short.length})
 		</button>
 	{:else if locked}
 		<div class="mt-auto rounded bg-gray-800 p-2.5 text-center text-xs">
@@ -460,6 +469,31 @@
 		<button class="btn bg-green-600">OK</button>
 		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
 	</form>
+{/if}
+
+{#if shortConfirm}
+	<div class="fixed inset-0 z-30 flex flex-col gap-3 bg-gray-950 p-4">
+		<div class="text-lg font-black">Dokončit s chybějícími kusy?</div>
+		<div class="text-xs text-gray-300">Zákazník dostane jen to, co je vychystané. Tyhle položky nebudou kompletní:</div>
+		<div class="flex flex-1 flex-col gap-1 overflow-auto">
+			{#each short as it (it.id)}
+				<div class="rounded-lg bg-amber-950/60 px-2.5 py-1.5 text-xs">
+					<div class="font-bold text-white">{it.product.name}</div>
+					<div class="text-amber-300">
+						{it.pickedQty === 0 ? 'nevydá se vůbec' : `vydá se ${it.pickedQty} z ${it.requestedQty} ks`} · chybí {it.requestedQty - it.pickedQty} ks
+					</div>
+				</div>
+			{/each}
+		</div>
+		<div class="text-[11px] text-gray-400">
+			Výdejka vydá jen vychystané kusy a tyto řádky se v Pohodě označí jako vyřízené – chybějící kusy se později nedodávají.
+			{#if short.some((i) => i.pickedQty === 0)}Řádky s 0 ks zůstanou v Pohodě otevřené; když je zákazník nechce, dej u nich ⋯ → Odstranit.{/if}
+		</div>
+		<button class="btn bg-amber-600 py-3.5 text-base font-black text-black" disabled={busy} onclick={() => complete(true)}>
+			Ano, dokončit
+		</button>
+		<button class="btn bg-gray-700" onclick={() => (shortConfirm = false)}>Zpět</button>
+	</div>
 {/if}
 
 {#if qtyItem}
@@ -490,7 +524,7 @@
 				<button class="btn bg-green-600 px-5">OK</button>
 			</form>
 		{/if}
-		<div class="text-[11px] text-gray-400">Méně než objednáno = do výdejky půjde jen tolik kusů, zbytek zůstane v objednávce v Pohodě.</div>
+		<div class="text-[11px] text-gray-400">Méně než objednáno = do výdejky půjde jen tolik kusů. Objednávku pak dokončíš tlačítkem „Dokončit s chybějícími kusy“.</div>
 		<button type="button" class="btn bg-gray-700" onclick={() => (qtyItem = null)}>Zrušit</button>
 	</div>
 {/if}
