@@ -31,7 +31,8 @@ export const ACTION_LABELS: Record<string, string> = {
 	shipment_reprint: 'Štítek vytištěn znovu',
 	shipment_cancel: 'Zásilka zrušena',
 	gym_order: 'Fitko – objednávka (QR)',
-	gym_cash: 'Fitko – hotově'
+	gym_cash: 'Fitko – hotově',
+	order_done_manual: 'Objednávka uzavřena (výdejka ručně v Pohodě)'
 };
 
 /** Log filter from query params (?op=JN&action=pick_scan&from=2026-10-01&to=2026-10-30), default last 7 days */

@@ -861,6 +861,50 @@ async function vydejkaQuantities(vydejkaId: number) {
 	return { qty, number };
 }
 
+/**
+ * The výdejka was made by hand in Pohoda (before the new process got used to): compares what it
+ * issued with what was picked on the scanner and closes the order in the WMS. Writes nothing to Pohoda.
+ */
+async function closeDoneInPohoda(orderNumber: string, orderId: number, lines: VydejkaPlanLine[], slips: { id: number; number: string }[]) {
+	const issued = new Map<string, number>();
+	const numbers: string[] = [];
+	for (const v of slips) {
+		const back = await vydejkaQuantities(v.id);
+		numbers.push(back.number || v.number || String(v.id));
+		for (const [code, q] of back.qty) issued.set(code, (issued.get(code) ?? 0) + q);
+	}
+	const picked = new Map<string, number>();
+	for (const l of lines) picked.set(l.code, (picked.get(l.code) ?? 0) + l.qty);
+	const warnings: string[] = [];
+	for (const [code, q] of picked) {
+		const got = issued.get(code) ?? 0;
+		if (Math.abs(got - q) > 0.001) warnings.push(`${code}: vychystáno ${q} ks, ve výdejce ${got} ks`);
+	}
+	const label = numbers.join(', ');
+	await db
+		.update(orders)
+		.set({
+			status: 'SYNCED_TO_POHODA',
+			pohodaNote: `Výdejka ${label} – udělaná ručně v Pohodě${warnings.length ? ' ⚠ ' + warnings.join('; ') : ' (sedí s vychystaným)'}`
+		})
+		.where(eq(orders.id, orderId));
+	console.log(`[orders] ${orderNumber} closed: výdejka ${label} made by hand in Pohoda, ${warnings.length} differences`);
+	return { producedId: '', producedNumber: `${label} (ručně v Pohodě)`, warnings };
+}
+
+/** Sync screen button: the order is already done in Pohoda by hand – check and close it */
+export async function closeOrderDoneInPohoda(orderId: number) {
+	return whileSending('order', orderId, async () => {
+		const { order, lines } = await planVydejka(orderId);
+		if (order.status === 'SYNCED_TO_POHODA') throw new Error('Objednávka už je uzavřená');
+		const inner = await fetchPohodaOrderRaw(order.pohodaOrderId);
+		if (!inner) throw new Error(`Objednávka ${order.orderNumber} v Pohodě neexistuje (smazaná?)`);
+		const slips = linkedVydejky(inner);
+		if (!slips.length) throw new Error(`V Pohodě k objednávce ${order.orderNumber} žádná výdejka není – použij „Vytvořit výdejku v Pohodě“`);
+		return closeDoneInPohoda(order.orderNumber, orderId, lines, slips);
+	});
+}
+
 export type VydejkaPlanLine = {
 	kind: 'link' | 'swap';
 	code: string;
@@ -940,9 +984,11 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 		return { producedId: String(existing.id), producedNumber: existing.number, warnings: [] as string[] };
 	}
 
-	// 2) The order must still be open in Pohoda
+	// 2) Somebody already made the výdejka by hand in Pohoda: don't issue twice – check it and close
+	const manual = linkedVydejky(inner);
+	if (manual.length) return closeDoneInPohoda(order.orderNumber, orderId, lines, manual);
 	if (/<ord:isExecuted>true<\/ord:isExecuted>/.test(inner))
-		throw new Error(`Objednávka ${order.orderNumber} je v Pohodě už vyřízená – výdejku nevytvářím.`);
+		throw new Error(`Objednávka ${order.orderNumber} je v Pohodě vyřízená, ale bez výdejky – zkontroluj ji v Pohodě.`);
 	const pohodaItems = new Map<number, string>();
 	for (const m of inner.matchAll(/<ord:orderItem>([\s\S]*?)<\/ord:orderItem>/g)) {
 		const id = m[1].match(/<ord:id>(\d+)<\/ord:id>/)?.[1];

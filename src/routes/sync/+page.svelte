@@ -84,7 +84,7 @@
 			if (kind === 'order-reopen') out.push({ ok: true, text: 'Objednávka je zpátky ve vychystávání' });
 			if (kind === 'prijemka-reopen') out.push({ ok: true, text: 'Příjemka je zpátky mezi rozpracovanými – oprav ji na stránce Příjem' });
 			for (const x of r.results ?? []) {
-				if (kind === 'orders') {
+				if (kind === 'orders' || kind === 'order-done') {
 					const o = data.pendingToPohoda.pickedOrders.find((p) => p.id === x.id);
 					out.push({
 						ok: x.ok && !x.warnings?.length,
@@ -319,6 +319,17 @@
 							onclick={() => push('order-reopen', [po.id], false, 'oreopen')}
 						>
 							{armed === 'oreopen' + po.id ? 'Opravdu? Ťukni znovu' : '↩ Vrátit do vychystávání'}
+						</button>
+						<button
+							class="btn mt-1 w-full py-1.5 text-xs font-black {armed === 'odone' + po.id ? 'bg-red-600' : 'bg-gray-700'}"
+							disabled={!!running}
+							onclick={() => push('order-done', [po.id], false, 'odone')}
+						>
+							{running === 'odone'
+								? 'Ověřuji v Pohodě…'
+								: armed === 'odone' + po.id
+									? 'Opravdu? Ťukni znovu'
+									: '✔ Výdejka už je udělaná ručně v Pohodě – ověřit a uzavřít'}
 						</button>
 					</div>
 				{/each}

@@ -6,8 +6,7 @@ import {
 	pushQueuedPrijemkyToPohoda,
 	dropQueuedPrijemka,
 	cancelPosSale,
-	completeOrderInPohoda
-} from '$lib/server/pohoda';
+	completeOrderInPohoda, closeOrderDoneInPohoda } from '$lib/server/pohoda';
 import { logActivity } from '$lib/server/auth';
 import { reopenOrder } from '$lib/server/wms';
 import { reopenQueuedPrijemka } from '$lib/server/receiving';
@@ -70,6 +69,19 @@ export const POST = async ({ request, locals }) => {
 			for (const id of ids) await dropQueuedPrijemka(id);
 			await logActivity(locals.operator, 'pohoda_push', null, { droppedPrijemky: ids });
 			return json({ ok: true, kind });
+		}
+		if (kind === 'order-done' && ids?.length) {
+			const results: { id: number; ok: boolean; vydejka?: string; warnings?: string[]; error?: string }[] = [];
+			for (const id of ids) {
+				try {
+					const r = await closeOrderDoneInPohoda(id);
+					results.push({ id, ok: true, vydejka: r.producedNumber, warnings: r.warnings });
+				} catch (e) {
+					results.push({ id, ok: false, error: (e as Error).message });
+				}
+			}
+			await logActivity(locals.operator, 'order_done_manual', null, { orders: results });
+			return json({ ok: true, kind: 'orders', results, ms: Date.now() - t });
 		}
 		if (kind === 'orders' && ids?.length) {
 			const results: { id: number; ok: boolean; vydejka?: string; warnings?: string[]; error?: string }[] = [];
