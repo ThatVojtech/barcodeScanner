@@ -437,6 +437,7 @@ export async function getPendingChangesForPohoda() {
 				pickedBy: o.pickedBy,
 				totalPcs: plan.lines.reduce((s, l) => s + l.qty, 0),
 				lines: plan.lines.map((l) => ({ kind: l.kind, code: l.code, name: l.name, qty: l.qty, orderedQty: l.orderedQty, originalCode: l.originalCode ?? null })),
+				extras: plan.extras,
 				removed: plan.removed,
 				notPicked: plan.notPicked,
 				warnings: plan.warnings,
@@ -588,9 +589,17 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		if (/^POS Chainway/.test(intNote) || str(h.extId?.ids).startsWith('WMS-POS-')) continue;
 		openIds.add(pohodaOrderId);
 		const items: { productId: number; requestedQty: number; pohodaItemId: number | null }[] = [];
+		const extraLines: { id: number; text: string; qty: number; price: number }[] = [];
 		for (const it of o.orderDetail?.orderItem ?? []) {
 			const si = it.stockItem?.stockItem;
-			if (!si) continue; // text-only line
+			if (!si) {
+				// Doprava, payment, discount… – nothing to pick, but it goes into the výdejka
+				const id = parseInt(str(it.id));
+				const left = num(it.quantity) - num(it.delivered);
+				if (Number.isFinite(id) && left > 0)
+					extraLines.push({ id, text: str(it.text), qty: left, price: num(it.homeCurrency?.unitPrice) });
+				continue;
+			}
 			const pid = byPohoda.get(parseInt(str(si.id))) ?? byCode.get(str(si.ids));
 			const qty = Math.round(num(it.quantity) - num(it.delivered));
 			if (qty <= 0) continue;
@@ -636,7 +645,8 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 					intNote: intNote || null,
 					shoptetStatus,
 					isPaid,
-					paymentType
+					paymentType,
+					extraLines
 				})
 				.onConflictDoUpdate({
 					target: orders.pohodaOrderId,
@@ -649,7 +659,8 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 						intNote: intNote || null,
 						shoptetStatus,
 						isPaid,
-						paymentType
+						paymentType,
+						extraLines
 					}
 				})
 				.returning({ id: orders.id });
@@ -826,7 +837,9 @@ export async function planVydejka(orderId: number) {
 	if (lines.some((l) => l.kind === 'link' && !l.pohodaItemId))
 		warnings.push('Objednávka je stažená starší verzí – stáhni objednávky znovu.');
 	if (order.pohodaNote?.startsWith('⚠')) warnings.push(order.pohodaNote);
-	return { order, lines, removed, notPicked, warnings };
+	if (order.extraLines == null && lines.length)
+		warnings.push('Doprava a platba nejsou známé (objednávka stažená starší verzí) – do výdejky se přesto přidají z Pohody.');
+	return { order, lines, extras: order.extraLines ?? [], removed, notPicked, warnings };
 }
 
 /**
@@ -898,9 +911,22 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 		.join('');
 	if (!itemsXml) throw new Error('Nic k vydání – objednávka nemá žádnou napípanou položku.');
 
+	// Doprava, payment, discounts: lines without a stock item, taken over from the order as they are
+	// (Pohoda copies text, price and VAT and marks them done in the order)
+	const extrasXml = [...pohodaItems.entries()]
+		.filter(([, x]) => !/<ord:stockItem>/.test(x))
+		.map(([id, x]) => {
+			const q = parseFloat(x.match(/<ord:quantity>([^<]+)<\/ord:quantity>/)?.[1] ?? '0');
+			const done = parseFloat(x.match(/<ord:delivered>([^<]+)<\/ord:delivered>/)?.[1] ?? '0');
+			const left = Math.round((q - done) * 1000) / 1000;
+			if (!(left > 0)) return '';
+			return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${id}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${left}</vyd:quantity></vyd:vydejkaItem>`;
+		})
+		.join('');
+
 	const xml = envelope(
 		`vyd${order.id}`,
-		`<vyd:vydejka version="2.0"><vyd:vydejkaHeader>${extIdXml('vyd', extId)}<vyd:date>${today()}</vyd:date>${numberOrder ? `<vyd:numberOrder>${numberOrder}</vyd:numberOrder>` : ''}<vyd:text>${esc(`Výdej k obj. ${order.orderNumber}`)}</vyd:text>${partnerXml ? `<vyd:partnerIdentity>${partnerXml}</vyd:partnerIdentity>` : ''}<vyd:intNote>${esc(intNote)}</vyd:intNote></vyd:vydejkaHeader><vyd:vydejkaDetail>${itemsXml}</vyd:vydejkaDetail></vyd:vydejka>`
+		`<vyd:vydejka version="2.0"><vyd:vydejkaHeader>${extIdXml('vyd', extId)}<vyd:date>${today()}</vyd:date>${numberOrder ? `<vyd:numberOrder>${numberOrder}</vyd:numberOrder>` : ''}<vyd:text>${esc(`Výdej k obj. ${order.orderNumber}`)}</vyd:text>${partnerXml ? `<vyd:partnerIdentity>${partnerXml}</vyd:partnerIdentity>` : ''}<vyd:intNote>${esc(intNote)}</vyd:intNote></vyd:vydejkaHeader><vyd:vydejkaDetail>${itemsXml}${extrasXml}</vyd:vydejkaDetail></vyd:vydejka>`
 	);
 	const { item } = await pohodaRequest(xml);
 	const producedId = str(item?.vydejkaResponse?.producedDetails?.id);

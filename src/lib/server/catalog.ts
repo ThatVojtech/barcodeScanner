@@ -100,9 +100,11 @@ type FeedItem = {
 export function parseShoptetFeed(xml: string): FeedItem[] {
 	const out = new Map<string, FeedItem>();
 	for (const m of xml.matchAll(/<SHOPITEM[\s\S]*?<\/SHOPITEM>/g)) {
-		// FLAGS also contain <CODE> elements, descriptions can contain anything
+		// FLAGS and the lists of related/alternative products and gifts contain OTHER products' <CODE>,
+		// descriptions can contain anything – remove them before reading this product's own code
 		const item = m[0]
 			.replace(/<FLAGS>[\s\S]*?<\/FLAGS>/g, '')
+			.replace(/<(RELATED_PRODUCTS|ALTERNATIVE_PRODUCTS|GIFTS|ACCESSORIES|SET_ITEMS)>[\s\S]*?<\/\1>/g, '')
 			.replace(/<(SHORT_)?DESCRIPTION>[\s\S]*?<\/(SHORT_)?DESCRIPTION>/g, '');
 		const name = tag(item, 'NAME');
 		const groupId = item.match(/^<SHOPITEM[^>]*\bid="([^"]+)"/)?.[1] ?? null;

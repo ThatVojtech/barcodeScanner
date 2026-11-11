@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { extraIcon, extraPrice } from '$lib/orderExtras';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, error } from '$lib/feedback.svelte';
@@ -297,6 +298,9 @@
 								<span class="font-mono">{l.qty}{l.qty < l.orderedQty ? `/${l.orderedQty}` : ''} ks</span>
 								{l.code} – {l.name}{l.kind === 'swap' ? ` (záměna za ${l.originalCode})` : ''}
 							</div>
+						{/each}
+						{#each po.extras as l (l.id)}
+							<div class="text-sky-200"><span class="font-mono">{l.qty} ×</span> {extraIcon(l)} {l.text}{extraPrice(l)}</div>
 						{/each}
 						{#each po.removed as r}<div class="text-red-400">Nevydá (vyřazeno): {r}</div>{/each}
 						{#each po.notPicked as r}<div class="text-red-400">Nevydá (nenapípáno): {r}</div>{/each}

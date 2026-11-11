@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { extraIcon, extraKind, extraPrice } from '$lib/orderExtras';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -231,6 +232,17 @@
 				{/if}
 			</div>
 			<div class="truncate text-xs text-gray-400">{order.customerName}</div>
+			{#if order.extraLines?.length}
+				<div class="mt-0.5 flex flex-wrap gap-1">
+					{#each order.extraLines as l (l.id)}
+						<span
+							class="rounded px-1.5 py-0.5 text-[11px] font-bold {extraKind(l) === 'delivery'
+								? 'bg-sky-900/70 text-sky-200'
+								: 'bg-gray-800 text-gray-300'}">{extraIcon(l)} {l.text}{extraPrice(l)}</span
+						>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	</div>
 

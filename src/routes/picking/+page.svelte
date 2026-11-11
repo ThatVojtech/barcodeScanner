@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { deliveryOf } from '$lib/orderExtras';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { error, ok } from '$lib/feedback.svelte';
@@ -183,6 +184,9 @@
 						{#if o.paymentType}
 							<span class="text-gray-500">· {o.paymentType}</span>
 						{/if}
+						{#each deliveryOf(o.extraLines) as l (l.id)}
+							<span class="rounded bg-sky-900/70 px-1.5 py-0.5 font-bold text-sky-200">🚚 {l.text}</span>
+						{/each}
 					</div>
 				</div>
 

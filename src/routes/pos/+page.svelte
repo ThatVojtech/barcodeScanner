@@ -5,6 +5,8 @@
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import { posKeybinds, matchPosAction } from '$lib/keybinds.svelte';
 	import LearnModal from '$lib/components/LearnModal.svelte';
+	import ProductFinder from '$lib/components/ProductFinder.svelte';
+	import ProductCard from '$lib/components/ProductCard.svelte';
 
 	type TierKey = 'moc' | 'silver' | 'gold' | 'plat';
 	type TierPrice = { with_vat: number; without_vat: number; label: string };
@@ -22,7 +24,6 @@
 		// e-shop sale price (0 = none); optional because carts saved before this field don't have it
 		action_price_vat?: number;
 	};
-	type SearchProduct = { id: number; code: string; name: string; stockQuantity: number };
 
 	const TIER_CODE: Record<TierKey, string> = { moc: '', silver: 'S', gold: 'G', plat: 'P' };
 
@@ -34,8 +35,35 @@
 	// Search / manual input
 	let searchInputEl = $state<HTMLInputElement | null>(null);
 	let query = $state('');
-	let suggestions = $state<SearchProduct[]>([]);
-	let searchTimer: ReturnType<typeof setTimeout>;
+	// typed words (not a scanned EAN) open the product list with flavours folded into one row
+	const searching = $derived(query.trim().length >= 2 && !/^\d{8,}$/.test(query.trim()));
+
+	// Product window (tap a product in the cart): same card as in Informace, read-only
+	/* eslint-disable @typescript-eslint/no-explicit-any */
+	let infoCode = $state<string | null>(null);
+	let infoData = $state<any>(null);
+	let infoPrice = $state<any>(null);
+	let infoLoading = $state(false);
+	async function openInfo(item: CartItem) {
+		infoCode = item.code;
+		infoData = null;
+		infoPrice = item;
+		infoLoading = true;
+		try {
+			const [b, pr] = await Promise.all([
+				fetch(`/api/barcodes/${encodeURIComponent(item.code)}`).then((r) => r.json()),
+				fetch(`/api/pos/price?code=${encodeURIComponent(item.code)}`).then((r) => r.json())
+			]);
+			if (infoCode !== item.code) return;
+			infoData = b.found ? b : null;
+			if (pr.ok) infoPrice = pr;
+		} catch {
+			// keep what the cart already knows
+		} finally {
+			if (infoCode === item.code) infoLoading = false;
+		}
+	}
+	const closeInfo = () => ((infoCode = null), (infoData = null));
 
 	// Modals
 	let menuItemCode = $state<string | null>(null);
@@ -127,27 +155,10 @@
 		n.toLocaleString('cs-CZ', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
 	const fmtRound = (n: number) => Math.round(n).toLocaleString('cs-CZ');
 
-	$effect(() => {
-		const s = query.trim();
-		clearTimeout(searchTimer);
-		if (s.length < 2) {
-			suggestions = [];
-			return;
-		}
-		searchTimer = setTimeout(async () => {
-			try {
-				suggestions = await (await fetch(`/api/products/search?q=${encodeURIComponent(s)}`)).json();
-			} catch {
-				suggestions = [];
-			}
-		}, 200);
-	});
-
 	async function scanOrAdd(rawCode: string, forceAddQty?: number) {
 		const code = rawCode.trim();
 		if (!code) return;
 		loading = true;
-		suggestions = [];
 		query = '';
 		searchInputEl?.blur();
 		try {
@@ -604,7 +615,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => scanOrAdd(c),
-		enabled: () => !menuItemCode && !qtyModalCode && !learningBarcode && !payModal,
+		enabled: () => !menuItemCode && !qtyModalCode && !learningBarcode && !payModal && !infoCode,
 		onKey: handlePosKey
 	});
 </script>
@@ -671,21 +682,9 @@
 			</button>
 		{/if}
 
-		{#if suggestions.length > 0}
-			<div class="absolute top-full right-2 left-2 z-30 mt-1 max-h-56 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
-				{#each suggestions as s}
-					<button
-						type="button"
-						class="flex w-full items-center justify-between border-b border-gray-800 px-2.5 py-2 text-left hover:bg-gray-800"
-						onclick={() => scanOrAdd(s.code)}
-					>
-						<div class="min-w-0 flex-1 pr-2">
-							<div class="truncate text-xs font-bold text-white">{s.name}</div>
-							<div class="text-[10px] text-gray-400">{s.code}</div>
-						</div>
-						<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">{s.stockQuantity} ks</span>
-					</button>
-				{/each}
+		{#if searching}
+			<div class="absolute top-full right-2 left-2 z-30 mt-1 max-h-72 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
+				<ProductFinder query={query} showRecent={false} onpick={(p) => scanOrAdd(p.code)} />
 			</div>
 		{/if}
 	</div>
@@ -705,7 +704,7 @@
 				class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {isSelected
 					? 'border-blue-500/60 bg-gray-900'
 					: 'border-gray-800/80 bg-gray-900/60'}"
-				onclick={() => (selectedCode = item.code)}
+				onclick={() => ((selectedCode = item.code), openInfo(item))}
 			>
 				<div class="min-w-0 flex-1">
 					<div class="truncate text-xs font-bold text-white">{item.full_name}</div>
@@ -814,6 +813,42 @@
 		</div>
 	</div>
 </div>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (infoCode && (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Backspace')) {
+			e.preventDefault();
+			closeInfo();
+		}
+	}}
+/>
+
+<!-- Product window: tap a product in the cart -->
+{#if infoCode}
+	<div class="fixed inset-0 z-40 flex flex-col bg-black/90 p-2">
+		<div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-auto">
+			{#if infoData}
+				<ProductCard info={infoData} priceInfo={infoPrice} priceLoading={infoLoading} />
+				{#if infoData.barcodes?.length}
+					<div class="text-xs font-bold text-gray-400">EANy produktu:</div>
+					{#each infoData.barcodes as b (b.barcode)}
+						<div class="flex items-center justify-between rounded-lg bg-gray-900 px-2.5 py-1.5 text-xs">
+							<span class="font-mono font-bold text-white">{b.barcode}</span>
+							<span class="text-gray-300">{b.multiplier} ks · {b.label ?? ''}</span>
+						</div>
+					{/each}
+				{/if}
+			{:else if infoLoading}
+				<div class="flex flex-1 items-center justify-center text-sm text-gray-400">Načítám…</div>
+			{:else}
+				<div class="flex flex-1 items-center justify-center text-sm text-gray-400">Produkt se nepodařilo načíst</div>
+			{/if}
+		</div>
+		<button type="button" class="btn mt-2 w-full bg-gray-700 py-3 text-base font-black" onclick={closeInfo}>
+			Zavřít (Enter)
+		</button>
+	</div>
+{/if}
 
 <!-- 3-Dots Item Options Modal (discreet manual price override) -->
 {#if menuItem}

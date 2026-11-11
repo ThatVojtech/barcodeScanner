@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, uniqueIndex, boolean, real, doublePrecision } from 'drizzle-orm/pg-core';
+import { pgTable, serial, integer, varchar, text, timestamp, pgEnum, index, uniqueIndex, boolean, real, doublePrecision, jsonb } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 export const orderStatus = pgEnum('order_status', ['PENDING', 'PICKING', 'PICKED', 'SYNCED_TO_POHODA']);
@@ -85,6 +85,8 @@ export const orders = pgTable('orders', {
 	shoptetStatus: varchar('shoptet_status', { length: 32 }),
 	isPaid: boolean('is_paid'),
 	paymentType: varchar('payment_type', { length: 32 }),
+	/** order lines without a stock item (Doprava, payment, discount) – go into the výdejka as they are */
+	extraLines: jsonb('extra_lines').$type<{ id: number; text: string; qty: number; price: number }[]>(),
 	status: orderStatus('status').notNull().default('PENDING'),
 	pohodaNote: text('pohoda_note'),
 	pickedBy: varchar('picked_by', { length: 16 }),
