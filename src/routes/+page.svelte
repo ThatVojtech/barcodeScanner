@@ -11,7 +11,8 @@
 		{ k: '3', href: '/lookup', label: 'Info & EANy produktů', cls: 'bg-emerald-700' },
 		{ k: '4', href: '/sync', label: 'Synchronizace Pohoda', cls: 'bg-purple-700' },
 		{ k: '5', href: '/pos', label: 'Pokladna (POS)', cls: 'bg-rose-600' },
-		...(data.canBank ? [{ k: '6', href: '/bank', label: 'Pohyby na účtu', cls: 'bg-cyan-800' }] : [])
+		...(data.canBank ? [{ k: '6', href: '/bank', label: 'Pohyby na účtu', cls: 'bg-cyan-800' }] : []),
+		...(data.gym ? [{ k: '7', href: '/gym', label: 'Fitko – karta člena', cls: 'bg-lime-700' }] : [])
 	]);
 
 	// The PIN lock is client-side: reload the menu flags after each login / logout

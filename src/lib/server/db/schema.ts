@@ -156,6 +156,13 @@ export const cardPayments = pgTable('card_payments', {
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
+/** Gym card → member (the gym backend can't look up an inactive member by card), rebuilt every 6 h */
+export const gymCards = pgTable('gym_cards', {
+	card: varchar('card', { length: 16 }).primaryKey(),
+	customerId: integer('customer_id').notNull(),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
 /** Customers' phone numbers from all orders – served to phones as a CardDAV address book */
 export const customerContacts = pgTable('customer_contacts', {
 	/** phone in +420… form, one contact per number */

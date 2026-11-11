@@ -4,11 +4,13 @@ import { ADMIN_COOKIE, OPERATOR_COOKIE, getSession, purgeExpiredSessions } from 
 
 import { startBackupSchedule } from '$lib/server/backup';
 import { startCatalogSchedule } from '$lib/server/catalog';
+import { startGymCards } from '$lib/server/gym/cards';
 import { DEVICE_COOKIE, getDevice } from '$lib/server/devices';
 import { handleDav } from '$lib/server/carddav';
 
 startBackupSchedule();
 startCatalogSchedule();
+startGymCards();
 let lastPurge = 0;
 
 export const handle: Handle = async ({ event, resolve }) => {

@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { ui, unlockAudio } from '$lib/feedback.svelte';
 	import PinLock from '$lib/components/PinLock.svelte';
+	import GymMember from '$lib/components/GymMember.svelte';
 	let { children } = $props();
 
 	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
@@ -48,6 +49,18 @@
 			clearInterval(id);
 			document.removeEventListener('visibilitychange', onVis);
 		};
+	});
+
+	// Gym card tapped (the WMS Android app sends every NFC card as the "wms-nfc" event)
+	let gymCard = $state<string | null>(null);
+	onMount(() => {
+		const onNfc = (e: Event) => {
+			const uid = String((e as CustomEvent).detail?.uid ?? '').toLowerCase();
+			if (!/^[0-9a-f]{8,}$/.test(uid) || isAdminArea || locked) return;
+			gymCard = uid.slice(0, 8); // the gym stores the first 4 bytes of the chip
+		};
+		window.addEventListener('wms-nfc', onNfc);
+		return () => window.removeEventListener('wms-nfc', onNfc);
 	});
 
 	let topBar = $state(0);
@@ -111,6 +124,12 @@
 
 	{@render children()}
 </div>
+
+{#if gymCard && !locked}
+	{#key gymCard}
+		<GymMember hex={gymCard} onclose={() => (gymCard = null)} />
+	{/key}
+{/if}
 
 {#if ui.flash === 'ok'}
 	<div class="pointer-events-none fixed inset-0 z-40 bg-green-500/60"></div>

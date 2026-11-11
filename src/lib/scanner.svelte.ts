@@ -30,7 +30,7 @@ export function useBarcodeScanner(opts: Opts) {
 			t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 
 		const handler = (e: KeyboardEvent) => {
-			if (ui.alert || ui.locked || (opts.enabled && !opts.enabled())) return;
+			if (ui.alert || ui.locked || ui.overlay || (opts.enabled && !opts.enabled())) return;
 			if (typing(e.target)) return; // user typing manually -> leave it alone
 			if (IGNORED_KEYS.has(e.key)) return;
 

@@ -1,5 +1,6 @@
 /** Audio (Web Audio API) + haptic + visual feedback, shared UI state */
-export const ui = $state({ flash: '' as '' | 'ok' | 'err', alert: '', alertAt: 0, locked: false });
+/** overlay: a full-screen window over every page (gym member) – page scanners pause meanwhile */
+export const ui = $state({ flash: '' as '' | 'ok' | 'err', alert: '', alertAt: 0, locked: false, overlay: false });
 
 let ctx: AudioContext | null = null;
 export function unlockAudio() {
