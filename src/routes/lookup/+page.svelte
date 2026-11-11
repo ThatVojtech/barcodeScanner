@@ -6,6 +6,7 @@
 	import LearnModal from '$lib/components/LearnModal.svelte';
 	import EanCheckMenu from '$lib/components/EanCheckMenu.svelte';
 	import ProductCard from '$lib/components/ProductCard.svelte';
+	import ProductFinder from '$lib/components/ProductFinder.svelte';
 
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	let info = $state<any>(null);
@@ -23,10 +24,6 @@
 	let manual = $state('');
 	let statusNotice = $state('');
 
-	// Live search suggestions when typing product name / SKU
-	type SearchProduct = { id: number; code: string; name: string; stockQuantity: number };
-	let suggestions = $state<SearchProduct[]>([]);
-	let searchTimer: ReturnType<typeof setTimeout>;
 
 	// Selected barcode modal (for deleting or editing a barcode)
 	let editingBc = $state<any>(null);
@@ -94,26 +91,9 @@
 		}
 	}
 
-	$effect(() => {
-		const s = manual.trim();
-		clearTimeout(searchTimer);
-		if (s.length < 2 || /^\d{8,}$/.test(s)) {
-			suggestions = [];
-			return;
-		}
-		searchTimer = setTimeout(async () => {
-			try {
-				suggestions = await (await fetch(`/api/products/search?q=${encodeURIComponent(s)}`)).json();
-			} catch {
-				suggestions = [];
-			}
-		}, 200);
-	});
-
 	async function lookup(code: string) {
 		code = code.trim();
 		if (!code) return;
-		suggestions = [];
 		priceInfo = null;
 		live = null;
 		priceArmed = false;
@@ -238,24 +218,16 @@
 		<input class="inp" placeholder="Pípni EAN nebo hledej název / kód…" bind:value={manual} />
 		<button class="btn bg-gray-700">OK</button>
 
-		{#if suggestions.length > 0}
-			<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-60 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
-				{#each suggestions as s}
-					<button
-						type="button"
-						class="flex w-full items-center justify-between border-b border-gray-800 px-3 py-2 text-left hover:bg-gray-800"
-						onclick={() => {
-							manual = '';
-							lookup(s.code);
-						}}
-					>
-						<div class="min-w-0 flex-1 pr-2">
-							<div class="truncate text-xs font-bold text-white">{s.name}</div>
-							<div class="text-[10px] text-gray-400">{s.code}</div>
-						</div>
-						<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">{s.stockQuantity} ks</span>
-					</button>
-				{/each}
+		{#if manual.trim().length >= 2 && !/^\d{8,}$/.test(manual.trim())}
+			<div class="absolute top-full right-0 left-0 z-30 mt-1 max-h-72 overflow-auto rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
+				<ProductFinder
+					query={manual}
+					showRecent={false}
+					onpick={(p) => {
+						manual = '';
+						lookup(p.code);
+					}}
+				/>
 			</div>
 		{/if}
 	</form>

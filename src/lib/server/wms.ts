@@ -186,6 +186,20 @@ export async function fillLine(orderId: number, itemId: number) {
 	await refreshOrderStatus(orderId);
 }
 
+/** Sets how many pieces of a line are picked (0 … ordered), e.g. only 2 of 3 are in stock */
+export async function setLineQty(orderId: number, itemId: number, qty: number) {
+	const [it] = await db
+		.select()
+		.from(orderItems)
+		.where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)))
+		.limit(1);
+	if (!it) return { ok: false, message: 'Položka nenalezena' };
+	const n = Math.max(0, Math.min(it.requestedQty, Math.trunc(qty)));
+	await db.update(orderItems).set({ pickedQty: n }).where(eq(orderItems.id, itemId));
+	await refreshOrderStatus(orderId);
+	return { ok: true, message: `Vychystáno ${n}/${it.requestedQty} ks` };
+}
+
 /** Soft-removes an item from the order (marked as vyřazeno; will be deleted from Pohoda order on completion) */
 export async function removeOrderItem(orderId: number, itemId: number) {
 	await db

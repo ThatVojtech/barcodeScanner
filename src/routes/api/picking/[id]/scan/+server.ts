@@ -3,6 +3,7 @@ import {
 	scanForOrder,
 	resetLine,
 	fillLine,
+	setLineQty,
 	removeOrderItem,
 	restoreOrderItem,
 	swapOrderItem,
@@ -26,6 +27,10 @@ export const POST = async ({ params, request, locals }) => {
 		action = 'pick_fill';
 		details = { itemId: Number(b.fillItemId) };
 		await fillLine(id, Number(b.fillItemId));
+	} else if (b.qtyItemId) {
+		action = 'pick_qty';
+		details = { itemId: Number(b.qtyItemId), qty: Number(b.qty) };
+		result = await setLineQty(id, Number(b.qtyItemId), Number(b.qty));
 	} else if (b.removeItemId) {
 		action = 'pick_remove';
 		details = { itemId: Number(b.removeItemId) };

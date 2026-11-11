@@ -7,6 +7,7 @@ export const ACTION_LABELS: Record<string, string> = {
 	pick_scan: 'Vychystávání – pípnutí',
 	pick_fill: 'Vychystávání – doplnit vše',
 	pick_reset: 'Vychystávání – vynulovat',
+	pick_qty: 'Vychystávání – ruční počet',
 	pick_remove: 'Vychystávání – vyřazení',
 	pick_restore: 'Vychystávání – vrácení',
 	pick_swap: 'Vychystávání – záměna',

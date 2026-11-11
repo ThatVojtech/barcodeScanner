@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { extraIcon, extraKind, extraPrice } from '$lib/orderExtras';
 	import OrderCardPay from '$lib/components/OrderCardPay.svelte';
+	import ProductFinder from '$lib/components/ProductFinder.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -23,9 +24,6 @@
 	let menuItemId = $state<number | null>(null);
 	let swapItemId = $state<number | null>(null);
 	let swapQuery = $state('');
-	let swapResults = $state<{ id: number; code: string; name: string; stockQuantity: number }[]>([]);
-	let swapSearching = $state(false);
-	let searchTimer: ReturnType<typeof setTimeout>;
 
 	const activeItems = $derived(order.items.filter((i) => !i.removed));
 	const removedItems = $derived(order.items.filter((i) => i.removed));
@@ -122,34 +120,33 @@
 			menuItemId = itemId;
 			swapItemId = null;
 			swapQuery = '';
-			swapResults = [];
 		}
+	}
+
+	// Set the picked count by hand (e.g. only 2 of 3 in stock)
+	let qtyItem = $state<{ id: number; name: string; requested: number } | null>(null);
+	let qtyValue = $state<number | null>(null);
+	function openQty(it: { id: number; pickedQty: number; requestedQty: number; product: { name: string } }) {
+		if (locked) return;
+		qtyItem = { id: it.id, name: it.product.name, requested: it.requestedQty };
+		qtyValue = it.pickedQty;
+	}
+	async function saveQty(n: number) {
+		const item = qtyItem;
+		if (!item || busy) return;
+		qtyItem = null;
+		const r = await post({ qtyItemId: item.id, qty: n });
+		if (!r) return;
+		if (r.ok) {
+			ok();
+			lastMsg = `${item.name}: ${r.message}`;
+			menuItemId = null;
+		} else error(r.message);
 	}
 
 	function openSwapMode(itemId: number) {
 		swapItemId = swapItemId === itemId ? null : itemId;
 		swapQuery = '';
-		swapResults = [];
-	}
-
-	function onSwapQueryInput() {
-		clearTimeout(searchTimer);
-		const q = swapQuery.trim();
-		if (q.length < 2) {
-			swapResults = [];
-			return;
-		}
-		searchTimer = setTimeout(async () => {
-			swapSearching = true;
-			try {
-				const r = await (await fetch(`/api/products/search?q=${encodeURIComponent(q)}`)).json();
-				swapResults = Array.isArray(r) ? r : [];
-			} catch {
-				swapResults = [];
-			} finally {
-				swapSearching = false;
-			}
-		}, 180);
 	}
 
 	async function swapByProduct(itemId: number, newProductId: number) {
@@ -177,8 +174,6 @@
 			menuItemId = null;
 		} else if (r.unknown) {
 			error(`Neznámý EAN (${barcode}) – vyhledej produkt podle názvu nebo kódu níže.`);
-			swapQuery = barcode;
-			onSwapQueryInput();
 		} else {
 			error(r.message);
 		}
@@ -205,7 +200,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -296,7 +291,15 @@
 						</div>
 					</div>
 
-					<div class="text-base font-black whitespace-nowrap">{it.pickedQty}/{it.requestedQty}</div>
+					<button
+						type="button"
+						class="rounded-lg px-1.5 py-1 text-base font-black whitespace-nowrap {locked ? '' : 'bg-black/30 active:bg-black/60'}"
+						title="Změnit počet"
+						disabled={locked}
+						onclick={() => openQty(it)}
+					>
+						{it.pickedQty}/{it.requestedQty}
+					</button>
 
 					{#if !locked}
 						{#if !full}
@@ -354,6 +357,14 @@
 								</button>
 							{/if}
 
+							<button
+								type="button"
+								class="rounded-lg bg-gray-700 px-2.5 py-1.5 text-xs font-bold text-white"
+								onclick={() => openQty(it)}
+							>
+								✎ Počet ({it.pickedQty}/{it.requestedQty})
+							</button>
+
 							{#if it.pickedQty > 0}
 								<button
 									type="button"
@@ -382,32 +393,10 @@
 									class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-xs text-white placeholder-gray-500"
 									placeholder="Hledat název, kód nebo EAN náhradního produktu…"
 									bind:value={swapQuery}
-									oninput={onSwapQueryInput}
 								/>
-
-								{#if swapSearching}
-									<div class="text-[11px] text-gray-400">Hledám ve skladu…</div>
-								{:else if swapResults.length > 0}
-									<div class="flex max-h-40 flex-col gap-1 overflow-auto">
-										{#each swapResults as sp (sp.id)}
-											<button
-												type="button"
-												class="flex items-center justify-between rounded-lg bg-gray-900 px-2 py-1.5 text-left text-xs hover:bg-gray-800 active:bg-blue-900"
-												onclick={() => swapByProduct(it.id, sp.id)}
-											>
-												<div class="min-w-0 flex-1">
-													<div class="truncate font-bold text-white">{sp.name}</div>
-													<div class="font-mono text-[10px] text-gray-400">{sp.code}</div>
-												</div>
-												<span class="ml-2 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] font-bold {sp.stockQuantity > 0 ? 'text-emerald-400' : 'text-gray-400'}">
-													{sp.stockQuantity} ks
-												</span>
-											</button>
-										{/each}
-									</div>
-								{:else if swapQuery.trim().length >= 2}
-									<div class="text-[11px] text-gray-500">Žádný produkt nenalezen.</div>
-								{/if}
+								<div class="max-h-72 overflow-auto rounded-lg">
+									<ProductFinder query={swapQuery} showRecent={false} barcodes onpick={(p) => swapByProduct(it.id, p.id)} />
+								</div>
 							</div>
 						{/if}
 					</div>
@@ -471,6 +460,39 @@
 		<button class="btn bg-green-600">OK</button>
 		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
 	</form>
+{/if}
+
+{#if qtyItem}
+	{@const item = qtyItem}
+	<div class="fixed inset-0 z-30 flex flex-col justify-center gap-3 bg-gray-950 p-4">
+		<div class="text-sm font-bold leading-snug">{item.name}</div>
+		<div class="text-base font-black">Kolik kusů je vychystáno? <span class="text-gray-400">(objednáno {item.requested})</span></div>
+		{#if item.requested <= 12}
+			<div class="grid grid-cols-4 gap-1.5">
+				{#each Array.from({ length: item.requested + 1 }, (_, i) => i) as n (n)}
+					<button
+						type="button"
+						class="btn py-3 text-xl font-black {n === item.requested ? 'bg-emerald-700' : n === 0 ? 'bg-gray-800' : 'bg-gray-700'} {n === qtyValue ? 'ring-2 ring-amber-400' : ''}"
+						onclick={() => saveQty(n)}>{n}</button
+					>
+				{/each}
+			</div>
+		{:else}
+			<form
+				class="flex gap-2"
+				onsubmit={(e) => {
+					e.preventDefault();
+					saveQty(Number(qtyValue) || 0);
+				}}
+			>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input class="inp text-center text-3xl font-black" type="number" min="0" max={item.requested} inputmode="numeric" bind:value={qtyValue} autofocus />
+				<button class="btn bg-green-600 px-5">OK</button>
+			</form>
+		{/if}
+		<div class="text-[11px] text-gray-400">Méně než objednáno = do výdejky půjde jen tolik kusů, zbytek zůstane v objednávce v Pohodě.</div>
+		<button type="button" class="btn bg-gray-700" onclick={() => (qtyItem = null)}>Zrušit</button>
+	</div>
 {/if}
 
 {#if cardOpen}
