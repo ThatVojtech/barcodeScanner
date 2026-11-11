@@ -215,6 +215,7 @@ const initPromise = pglite
 			created_at timestamp NOT NULL DEFAULT now(),
 			last_seen timestamp
 		);
+		ALTER TABLE devices ADD COLUMN IF NOT EXISTS call_mode varchar(8) NOT NULL DEFAULT 'qr';
 		CREATE TABLE IF NOT EXISTS sessions (
 			token varchar(64) PRIMARY KEY,
 			operator_id integer REFERENCES operators(id) ON DELETE CASCADE,

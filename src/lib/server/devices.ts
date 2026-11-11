@@ -54,5 +54,5 @@ export async function getDevice(token: string | undefined) {
 		lastSeenWrites.set(dev.id, Date.now());
 		await db.update(devices).set({ lastSeen: new Date() }).where(eq(devices.id, dev.id));
 	}
-	return { id: dev.id, name: dev.name };
+	return { id: dev.id, name: dev.name, callMode: dev.callMode === 'call' ? ('call' as const) : ('qr' as const) };
 }

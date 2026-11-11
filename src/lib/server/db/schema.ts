@@ -312,6 +312,8 @@ export const devices = pgTable('devices', {
 	enrollCode: varchar('enroll_code', { length: 8 }),
 	enrollExpires: timestamp('enroll_expires'),
 	blocked: boolean('blocked').notNull().default(false),
+	/** 📞 on this device: 'qr' = show a QR code to dial from a phone, 'call' = dial right here (device has a SIM) */
+	callMode: varchar('call_mode', { length: 8 }).notNull().default('qr'),
 	createdAt: timestamp('created_at').notNull().defaultNow(),
 	lastSeen: timestamp('last_seen')
 });

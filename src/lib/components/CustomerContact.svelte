@@ -3,15 +3,24 @@
 	let { orderId, onclose }: { orderId: number; onclose: () => void } = $props();
 
 	type Addr = { company: string; name: string; street: string; city: string; zip: string; country: string };
-	let c = $state<{ billing: Addr; delivery: Addr | null; phones: { display: string; tel: string; qr: string }[]; email: string } | null>(null);
+	let c = $state<{
+		billing: Addr;
+		delivery: Addr | null;
+		phones: { display: string; tel: string; qr: string }[];
+		email: string;
+		callMode: 'qr' | 'call';
+	} | null>(null);
 	let err = $state('');
 	let qrIndex = $state(0);
 
 	(async () => {
 		try {
 			const r = await (await fetch(`/api/picking/${orderId}/contact`)).json();
-			if (r.ok) c = r;
-			else err = r.error;
+			if (r.ok) {
+				c = r;
+				// device with a SIM: dial right away when there is just one number
+				if (r.callMode === 'call' && r.phones.length === 1) location.href = `tel:${r.phones[0].tel}`;
+			} else err = r.error;
 		} catch (e) {
 			err = 'Chyba spojení: ' + (e as Error).message;
 		}
@@ -45,11 +54,17 @@
 	{:else}
 		{#if c.phones.length}
 			{@const p = c.phones[Math.min(qrIndex, c.phones.length - 1)]}
+			{#if c.callMode === 'call'}
+				{#each c.phones as ph (ph.tel)}
+					<a href="tel:{ph.tel}" class="btn bg-emerald-600 py-4 text-center text-xl font-black text-white">📞 Volat {ph.display}</a>
+				{/each}
+			{:else}
 			<div class="flex flex-col items-center gap-1 rounded-xl bg-white p-3">
 				<img src={p.qr} alt="QR pro zavolání" class="w-56 max-w-full" />
 				<div class="font-mono text-xl font-black text-black">{p.display}</div>
 				<div class="text-center text-xs text-gray-600">Naskenuj fotoaparátem telefonu → vytočí se číslo</div>
 			</div>
+			<a href="tel:{p.tel}" class="btn bg-emerald-700 py-2.5 text-center text-sm font-black text-white">📞 Volat z této čtečky</a>
 			{#if c.phones.length > 1}
 				<div class="flex gap-1">
 					{#each c.phones as ph, i (ph.tel)}
@@ -59,6 +74,7 @@
 						>
 					{/each}
 				</div>
+			{/if}
 			{/if}
 		{:else}
 			<div class="rounded-lg bg-gray-900 p-2 text-center text-sm text-gray-400">V objednávce není telefon</div>

@@ -119,6 +119,12 @@
 					<span class="text-gray-400">kód vypršel</span>
 				{/if}
 				<span class="text-gray-500">{d.lastSeen ? `naposledy ${d.lastSeen}` : ''}</span>
+				<form method="POST" action="?/deviceCallMode" use:enhance class="inline">
+					<input type="hidden" name="id" value={d.id} />
+					<button class="rounded px-2 py-1 {d.callMode === 'call' ? 'bg-sky-800' : 'bg-gray-800'}" title="Co udělá 📞 u objednávky">
+						📞 {d.callMode === 'call' ? 'volá přímo' : 'QR kód'}
+					</button>
+				</form>
 				<form method="POST" action="?/deviceRenew" use:enhance class="inline">
 					<input type="hidden" name="id" value={d.id} /><button class="rounded bg-gray-800 px-2 py-1">Nový kód</button>
 				</form>

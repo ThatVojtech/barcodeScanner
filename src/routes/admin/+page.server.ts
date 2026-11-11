@@ -42,6 +42,7 @@ export const load = async ({ url }) => {
 			id: d.id,
 			name: d.name,
 			blocked: d.blocked,
+			callMode: d.callMode,
 			enrolled: Boolean(d.token),
 			code: d.enrollCode && d.enrollExpires && d.enrollExpires.getTime() > now ? d.enrollCode : null,
 			codeUntil: d.enrollExpires ? pragueTime(d.enrollExpires) : null,
@@ -151,6 +152,14 @@ export const actions = {
 		if (!d) return fail(404, { error: 'Zařízení nenalezeno' });
 		await db.update(devices).set({ blocked: !d.blocked }).where(eq(devices.id, id));
 		return { success: d.blocked ? `${d.name} odblokováno` : `${d.name} zablokováno` };
+	},
+	deviceCallMode: async ({ request }) => {
+		const id = Number((await request.formData()).get('id'));
+		const [d] = await db.select().from(devices).where(eq(devices.id, id));
+		if (!d) return fail(404, { error: 'Zařízení nenalezeno' });
+		const callMode = d.callMode === 'call' ? 'qr' : 'call';
+		await db.update(devices).set({ callMode }).where(eq(devices.id, id));
+		return { success: `${d.name}: 📞 ${callMode === 'call' ? 'volá přímo z čtečky' : 'ukáže QR kód pro mobil'}` };
 	},
 	deviceRemove: async ({ request }) => {
 		const id = Number((await request.formData()).get('id'));

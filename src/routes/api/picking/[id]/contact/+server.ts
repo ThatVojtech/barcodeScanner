@@ -14,7 +14,7 @@ function telNumber(raw: string) {
 }
 
 /** Customer contact for the order screen; each phone comes with a QR code that dials it on a phone */
-export const GET = async ({ params }) => {
+export const GET = async ({ params, locals }) => {
 	const [o] = await db.select().from(orders).where(eq(orders.id, Number(params.id))).limit(1);
 	if (!o) return json({ ok: false, error: 'Objednávka nenalezena' }, { status: 404 });
 	try {
@@ -25,7 +25,8 @@ export const GET = async ({ params }) => {
 				return { display: p, tel, qr: await QRCode.toDataURL(`tel:${tel}`, { margin: 1, width: 360 }) };
 			})
 		);
-		return json({ ok: true, ...c, phones });
+		// 'call' = this device has a SIM and dials directly (set per device on the admin page)
+		return json({ ok: true, ...c, phones, callMode: locals.device?.callMode ?? 'qr' });
 	} catch (e) {
 		return json({ ok: false, error: (e as Error).message }, { status: 502 });
 	}

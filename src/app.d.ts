@@ -8,7 +8,7 @@ declare global {
 			/** Admin session (PC /admin) */
 			isAdmin: boolean;
 			/** Enrolled PDA making the request (null on the PC / unknown devices) */
-			device: { id: number; name: string } | null;
+			device: { id: number; name: string; callMode: 'qr' | 'call' } | null;
 		}
 	}
 }
