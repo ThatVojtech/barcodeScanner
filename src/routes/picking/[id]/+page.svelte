@@ -2,6 +2,7 @@
 	import { extraIcon, extraKind, extraPrice } from '$lib/orderExtras';
 	import OrderCardPay from '$lib/components/OrderCardPay.svelte';
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
+	import CustomerContact from '$lib/components/CustomerContact.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -36,6 +37,7 @@
 	const short = $derived(activeItems.filter((i) => i.pickedQty < i.requestedQty));
 	const anyPicked = $derived(activeItems.some((i) => i.pickedQty > 0));
 	let shortConfirm = $state(false);
+	let contactOpen = $state(false);
 
 	async function post(body: object) {
 		busy = true;
@@ -205,7 +207,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -235,7 +237,9 @@
 					</span>
 				{/if}
 			</div>
-			<div class="truncate text-xs text-gray-400">{order.customerName}</div>
+			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
+				👤 {order.customerName}
+			</button>
 			{#if data.cardEnabled}
 				<div class="mt-0.5 flex">
 					{#if cardPaid}
@@ -469,6 +473,10 @@
 		<button class="btn bg-green-600">OK</button>
 		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
 	</form>
+{/if}
+
+{#if contactOpen}
+	<CustomerContact orderId={order.id} onclose={() => (contactOpen = false)} />
 {/if}
 
 {#if shortConfirm}

@@ -743,6 +743,34 @@ export async function pohodaOrderTotal(pohodaOrderId: number) {
 	return { total: Math.round(total * 100) / 100, executed: /<ord:isExecuted>true<\/ord:isExecuted>/.test(inner) };
 }
 
+export type OrderAddress = { company: string; name: string; street: string; city: string; zip: string; country: string };
+export type OrderContact = { billing: OrderAddress; delivery: OrderAddress | null; phones: string[]; email: string };
+
+/** Customer's contact from the order in Pohoda (read-only): billing + delivery address, phones, e-mail */
+export async function pohodaOrderContact(pohodaOrderId: number): Promise<OrderContact> {
+	const inner = await fetchPohodaOrderRaw(pohodaOrderId);
+	if (!inner) throw new Error('Objednávka v Pohodě není (smazaná?)');
+	const partner = inner.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
+	const t = (block: string, tag: string) => decodeXml(block.match(new RegExp(`<typ:${tag}>([^<]*)</typ:${tag}>`))?.[1] ?? '').trim();
+	const addr = (block: string): OrderAddress => ({
+		company: t(block, 'company'),
+		name: t(block, 'name'),
+		street: t(block, 'street'),
+		city: t(block, 'city'),
+		zip: t(block, 'zip'),
+		country: t(block, 'ids')
+	});
+	const billBlock = partner.match(/<typ:address>([\s\S]*?)<\/typ:address>/)?.[1] ?? '';
+	const shipBlock = partner.match(/<typ:shipToAddress>([\s\S]*?)<\/typ:shipToAddress>/)?.[1] ?? '';
+	const billing = addr(billBlock);
+	const delivery = shipBlock ? addr(shipBlock) : null;
+	const phones = [...new Set([t(billBlock, 'mobilPhone'), t(billBlock, 'phone'), t(shipBlock, 'mobilPhone'), t(shipBlock, 'phone')].filter(Boolean))];
+	return { billing, delivery, phones, email: t(billBlock, 'email') || t(shipBlock, 'email') };
+}
+
+const decodeXml = (s: string) =>
+	s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
 // Pohoda ignores the extId filter in list requests (tested on 14301.14), so duplicates are found
 // by a marker like [WMS-POS-12] in the internal note and by the výdejky linked to the order.
 const marker = (ids: string) => `[${ids}]`;
