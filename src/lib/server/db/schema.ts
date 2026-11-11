@@ -140,11 +140,13 @@ export const cardPayments = pgTable('card_payments', {
 	id: serial('id').primaryKey(),
 	/** pokladna sale; null = test payment from the admin page */
 	saleId: integer('sale_id'),
+	/** picking order paid at the counter */
+	orderId: integer('order_id'),
 	transId: varchar('trans_id', { length: 64 }).unique(),
 	refId: varchar('ref_id', { length: 64 }),
 	/** amount in haléře */
 	price: integer('price').notNull(),
-	/** STARTING (before Comgate answered), PENDING, PAID, CANCELLED, AUTHORIZED, FAILED (Comgate refused to start it) */
+	/** STARTING (before Comgate answered), PENDING, PAID, CANCELLED, AUTHORIZED, FAILED (Comgate refused to start it), UNKNOWN (no answer ever came) */
 	status: varchar('status', { length: 16 }).notNull().default('STARTING'),
 	reversed: boolean('reversed').notNull().default(false),
 	cardNumber: varchar('card_number', { length: 32 }),

@@ -11,7 +11,7 @@ import { products, productBarcodes, orders, orderItems, posQueue, partners, rece
 import { signature } from './auth';
 import { isPrijemkaSending, whileSending } from './sending';
 import { eanProblem } from '$lib/ean';
-import { paidCardPaymentForSale } from './comgate';
+import { cardPaymentForOrder, paidCardPaymentForSale } from './comgate';
 
 const NS = {
 	dat: 'http://www.stormware.cz/schema/version_2/data.xsd',
@@ -726,6 +726,23 @@ async function fetchPohodaOrderRaw(pohodaOrderId: number) {
 	return m ? m[1] : null;
 }
 
+/**
+ * What the customer pays for an order, read fresh from Pohoda (read-only): the order's total with VAT
+ * (all VAT rates + rounding), so Doprava and discounts are included exactly as on the invoice.
+ */
+export async function pohodaOrderTotal(pohodaOrderId: number) {
+	const inner = await fetchPohodaOrderRaw(pohodaOrderId);
+	if (!inner) throw new Error('Objednávka v Pohodě není (smazaná?)');
+	const sum = inner.match(/<ord:orderSummary>([\s\S]*?)<\/ord:orderSummary>/)?.[1] ?? '';
+	const foreign = sum.match(/<ord:foreignCurrency>([\s\S]*?)<\/ord:foreignCurrency>/)?.[1] ?? '';
+	if (/<typ:priceSum>\s*[1-9]/.test(foreign)) throw new Error('Objednávka je v cizí měně – na terminál ji pošli ručně');
+	const home = sum.match(/<ord:homeCurrency>([\s\S]*?)<\/ord:homeCurrency>/)?.[1] ?? '';
+	const val = (re: RegExp) => [...home.matchAll(re)].reduce((t, m) => t + (parseFloat(m[1]) || 0), 0);
+	const total = val(/<typ:priceNone>([^<]+)</g) + val(/<typ:price\w*Sum>([^<]+)</g) + val(/<typ:priceRound>([^<]+)</g);
+	if (!home || !(total > 0)) throw new Error('V objednávce v Pohodě není žádná částka');
+	return { total: Math.round(total * 100) / 100, executed: /<ord:isExecuted>true<\/ord:isExecuted>/.test(inner) };
+}
+
 // Pohoda ignores the extId filter in list requests (tested on 14301.14), so duplicates are found
 // by a marker like [WMS-POS-12] in the internal note and by the výdejky linked to the order.
 const marker = (ids: string) => `[${ids}]`;
@@ -895,7 +912,9 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 		...notPicked.map((r) => `nevychystáno ${r}`),
 		...lines.filter((l) => l.qty < l.orderedQty).map((l) => `${l.code} jen ${l.qty}/${l.orderedQty} ks`)
 	];
-	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''} ${marker(extId)}`;
+	const card = await cardPaymentForOrder(order.id);
+	const cardNote = card?.status === 'PAID' ? ` | Zaplaceno kartou na prodejně: ${card.price / 100} Kč, Comgate ${card.transId}` : '';
+	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''}${cardNote} ${marker(extId)}`;
 
 	const itemsXml = lines
 		.map((l) => {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { extraIcon, extraKind, extraPrice } from '$lib/orderExtras';
+	import OrderCardPay from '$lib/components/OrderCardPay.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -8,6 +9,9 @@
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
 	let order = $state(data.order);
+	// paid by card at the counter (Comgate terminal)
+	let cardOpen = $state(false);
+	let cardPaid = $state(data.cardPaid);
 	let learning = $state('');
 	let lastCode = $state('');
 	let countPrompt = $state(false);
@@ -201,7 +205,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt,
+		enabled: () => !learning && !countPrompt && !cardOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -232,6 +236,20 @@
 				{/if}
 			</div>
 			<div class="truncate text-xs text-gray-400">{order.customerName}</div>
+			{#if data.cardEnabled}
+				<div class="mt-0.5 flex">
+					{#if cardPaid}
+						<button
+							class="rounded bg-emerald-900/70 px-1.5 py-0.5 text-[11px] font-bold text-emerald-200"
+							onclick={() => (cardOpen = true)}>💳 Zaplaceno kartou {cardPaid.amount} Kč</button
+						>
+					{:else}
+						<button class="rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-black text-white" onclick={() => (cardOpen = true)}
+							>💳 Platba kartou na terminálu</button
+						>
+					{/if}
+				</div>
+			{/if}
 			{#if order.extraLines?.length}
 				<div class="mt-0.5 flex flex-wrap gap-1">
 					{#each order.extraLines as l (l.id)}
@@ -453,6 +471,14 @@
 		<button class="btn bg-green-600">OK</button>
 		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
 	</form>
+{/if}
+
+{#if cardOpen}
+	<OrderCardPay
+		orderId={order.id}
+		onclose={() => (cardOpen = false)}
+		onpaid={(p) => (cardPaid = { amount: p.price / 100, transId: p.transId })}
+	/>
 {/if}
 
 {#if learning}

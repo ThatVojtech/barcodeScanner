@@ -99,6 +99,7 @@ const initPromise = pglite
 			created_at timestamp NOT NULL DEFAULT now(),
 			updated_at timestamp NOT NULL DEFAULT now()
 		);
+		ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS order_id integer;
 
 		CREATE TABLE IF NOT EXISTS order_items (
 			id serial PRIMARY KEY,

@@ -108,30 +108,45 @@ export type CardPayment = typeof cardPayments.$inferSelect;
  * @param amountKc amount in Kč (with haléře), it is sent in haléře
  * @param refId our number (order number) – shown in the Comgate portal and daily statement as "Client ID"
  */
-export async function startCardPayment(opts: { amountKc: number; refId: string; saleId?: number | null; operatorCode?: string | null }) {
+export async function startCardPayment(opts: {
+	amountKc: number;
+	refId: string;
+	saleId?: number | null;
+	/** picking order paid at the counter */
+	orderId?: number | null;
+	operatorCode?: string | null;
+}) {
 	const price = Math.round(opts.amountKc * 100);
 	if (!(price >= 100)) throw new Error('Nejmenší platba kartou je 1 Kč');
 	if (price > 100_000_000) throw new Error('Částka je moc vysoká');
 
-	// one sale = at most one live payment on the terminal
-	if (opts.saleId) {
+	// one sale / order = at most one live payment on the terminal
+	const owner = opts.saleId ? eq(cardPayments.saleId, opts.saleId) : opts.orderId ? eq(cardPayments.orderId, opts.orderId) : null;
+	if (owner) {
 		const [live] = await db
 			.select()
 			.from(cardPayments)
-			.where(and(eq(cardPayments.saleId, opts.saleId), inArray(cardPayments.status, ['STARTING', 'PENDING', 'PAID', 'AUTHORIZED']), eq(cardPayments.reversed, false)))
+			.where(and(owner, inArray(cardPayments.status, ['STARTING', 'PENDING', 'PAID', 'AUTHORIZED']), eq(cardPayments.reversed, false)))
 			.orderBy(desc(cardPayments.id))
 			.limit(1);
 		if (live) {
 			const fresh = await refreshCardPayment(live.id).catch(() => live);
 			if (fresh.status === 'PAID' || fresh.status === 'PENDING' || fresh.status === 'AUTHORIZED') return fresh;
-			if (fresh.status === 'STARTING')
-				throw new Error('Předchozí odeslání na terminál nedopadlo jasně – zkontroluj terminál, případně v Comgate portálu');
+			if (fresh.status === 'STARTING') {
+				// Comgate never answered that send; after 3 minutes a new attempt is allowed
+				if (Date.now() - fresh.createdAt.getTime() < 180_000)
+					throw new Error('Předchozí odeslání na terminál ještě nedopadlo – počkej chvíli a zkontroluj terminál');
+				await db
+					.update(cardPayments)
+					.set({ status: 'UNKNOWN', error: 'Comgate neodpověděl – ověř v portálu Comgate, jestli neproběhla', updatedAt: new Date() })
+					.where(eq(cardPayments.id, fresh.id));
+			}
 		}
 	}
 
 	const [row] = await db
 		.insert(cardPayments)
-		.values({ saleId: opts.saleId ?? null, refId: opts.refId.slice(0, 64), price, operatorCode: opts.operatorCode ?? null })
+		.values({ saleId: opts.saleId ?? null, orderId: opts.orderId ?? null, refId: opts.refId.slice(0, 64), price, operatorCode: opts.operatorCode ?? null })
 		.returning();
 	let r: Reply;
 	try {
@@ -209,6 +224,17 @@ export async function liveCardPaymentForSale(saleId: number) {
 		.select()
 		.from(cardPayments)
 		.where(and(eq(cardPayments.saleId, saleId), inArray(cardPayments.status, ['STARTING', 'PENDING', 'PAID', 'AUTHORIZED']), eq(cardPayments.reversed, false)))
+		.orderBy(desc(cardPayments.id))
+		.limit(1);
+	return p ?? null;
+}
+
+/** Latest card payment of a picking order that is running or paid (null = none) */
+export async function cardPaymentForOrder(orderId: number) {
+	const [p] = await db
+		.select()
+		.from(cardPayments)
+		.where(and(eq(cardPayments.orderId, orderId), inArray(cardPayments.status, ['STARTING', 'PENDING', 'PAID', 'AUTHORIZED']), eq(cardPayments.reversed, false)))
 		.orderBy(desc(cardPayments.id))
 		.limit(1);
 	return p ?? null;
