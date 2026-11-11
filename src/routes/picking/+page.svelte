@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { deliveryOf } from '$lib/orderExtras';
+	import CustomerContact from '$lib/components/CustomerContact.svelte';
+	let contactOrderId = $state<number | null>(null);
 	import { goto, invalidateAll } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { error, ok } from '$lib/feedback.svelte';
@@ -59,6 +61,7 @@
 			if (match) goto(`/picking/${match.id}`);
 			else error('Nejdřív vyber objednávku');
 		},
+		enabled: () => contactOrderId === null,
 		onKey: (k) => {
 			if (k === '1') tab = 'b2b';
 			else if (k === '2') tab = 'b2c';
@@ -129,9 +132,10 @@
 			{@const pick = activeItems.reduce((s, x) => s + x.pickedQty, 0)}
 			{@const isPicked = o.status === 'PICKED'}
 			{@const isInProgress = o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se'}
+			<div class="flex items-stretch gap-1.5">
 			<a
 				href="/picking/{o.id}"
-				class="flex items-center gap-2 rounded-xl border px-2.5 py-2 {isPicked
+				class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-2.5 py-2 {isPicked
 					? 'border-emerald-500/60 bg-emerald-950/30'
 					: isInProgress
 						? 'border-amber-500/50 bg-gray-900'
@@ -195,6 +199,14 @@
 					<div class="text-[10px] text-gray-400">{activeItems.length} pol.</div>
 				</div>
 			</a>
+			<!-- call the customer: QR code for a phone (the scanners have no SIM) -->
+			<button
+				type="button"
+				class="flex w-12 shrink-0 items-center justify-center rounded-xl border border-gray-800 bg-gray-900 text-2xl active:bg-sky-900"
+				title="Zavolat zákazníkovi"
+				onclick={() => (contactOrderId = o.id)}>📞</button
+			>
+			</div>
 		{:else}
 			<div class="p-6 text-center text-xs text-gray-500">
 				Žádné objednávky v této kategorii.
@@ -202,3 +214,7 @@
 		{/each}
 	</div>
 </div>
+
+{#if contactOrderId !== null}
+	<CustomerContact orderId={contactOrderId} onclose={() => (contactOrderId = null)} />
+{/if}
