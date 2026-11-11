@@ -1,6 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { getOrder } from '$lib/server/wms';
 import { cardPaymentForOrder, comgateEnabled } from '$lib/server/comgate';
+import { glsEnabled } from '$lib/server/gls';
+import { db } from '$lib/server/db';
+import { shipments } from '$lib/server/db/schema';
+import { and, eq } from 'drizzle-orm';
 
 export const load = async ({ params }) => {
 	const order = await getOrder(Number(params.id));
@@ -9,6 +13,8 @@ export const load = async ({ params }) => {
 	return {
 		order,
 		cardEnabled: comgateEnabled(),
+		glsEnabled: glsEnabled(),
+		shipmentCount: (await db.select({ id: shipments.id }).from(shipments).where(and(eq(shipments.orderId, order.id), eq(shipments.status, 'created')))).length,
 		cardPaid: card?.status === 'PAID' ? { amount: card.price / 100, transId: card.transId } : null
 	};
 };

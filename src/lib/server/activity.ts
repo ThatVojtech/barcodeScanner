@@ -26,7 +26,10 @@ export const ACTION_LABELS: Record<string, string> = {
 	catalog_sync: 'Stažení ceníku (e-shop + B2B)',
 	price_update: 'Prodejní cena přepsána v Pohodě',
 	card_payment: 'Platba kartou (terminál)',
-	card_closing: 'Uzávěrka terminálu'
+	card_closing: 'Uzávěrka terminálu',
+	shipment_create: 'Zásilka vytvořena (štítek)',
+	shipment_reprint: 'Štítek vytištěn znovu',
+	shipment_cancel: 'Zásilka zrušena'
 };
 
 /** Log filter from query params (?op=JN&action=pick_scan&from=2026-10-01&to=2026-10-30), default last 7 days */

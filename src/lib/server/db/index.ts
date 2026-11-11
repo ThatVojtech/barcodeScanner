@@ -101,6 +101,19 @@ const initPromise = pglite
 		);
 		ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS order_id integer;
 
+		CREATE TABLE IF NOT EXISTS shipments (
+			id serial PRIMARY KEY,
+			order_id integer NOT NULL,
+			carrier varchar(16) NOT NULL,
+			parcel_id varchar(32),
+			parcel_number varchar(64),
+			packages integer NOT NULL DEFAULT 1,
+			cod real NOT NULL DEFAULT 0,
+			status varchar(12) NOT NULL DEFAULT 'created',
+			print_job_id integer,
+			operator_code varchar(16),
+			created_at timestamp NOT NULL DEFAULT now()
+		);
 		CREATE TABLE IF NOT EXISTS print_jobs (
 			id serial PRIMARY KEY,
 			title text NOT NULL,

@@ -156,6 +156,24 @@ export const cardPayments = pgTable('card_payments', {
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
+/** Parcels created at a carrier for a picking order (GLS for now) */
+export const shipments = pgTable('shipments', {
+	id: serial('id').primaryKey(),
+	orderId: integer('order_id').notNull(),
+	carrier: varchar('carrier', { length: 16 }).notNull(),
+	/** carrier's internal id (GLS ParcelId – needed to cancel) and the tracking number */
+	parcelId: varchar('parcel_id', { length: 32 }),
+	parcelNumber: varchar('parcel_number', { length: 64 }),
+	packages: integer('packages').notNull().default(1),
+	/** cash on delivery in Kč, 0 = none */
+	cod: real('cod').notNull().default(0),
+	/** created / cancelled */
+	status: varchar('status', { length: 12 }).notNull().default('created'),
+	printJobId: integer('print_job_id'),
+	operatorCode: varchar('operator_code', { length: 16 }),
+	createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
 /** Labels waiting for the print agent on the warehouse PC (Zebra GK420d) */
 export const printJobs = pgTable('print_jobs', {
 	id: serial('id').primaryKey(),

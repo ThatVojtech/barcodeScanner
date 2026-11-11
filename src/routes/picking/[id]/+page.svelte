@@ -3,6 +3,7 @@
 	import OrderCardPay from '$lib/components/OrderCardPay.svelte';
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
+	import OrderShipping from '$lib/components/OrderShipping.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -38,6 +39,8 @@
 	const anyPicked = $derived(activeItems.some((i) => i.pickedQty > 0));
 	let shortConfirm = $state(false);
 	let contactOpen = $state(false);
+	let shipOpen = $state(false);
+	let shipCount = $state(data.shipmentCount);
 
 	async function post(body: object) {
 		busy = true;
@@ -207,7 +210,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -240,9 +243,17 @@
 			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
 				👤 {order.customerName}
 			</button>
-			{#if data.cardEnabled}
-				<div class="mt-0.5 flex">
-					{#if cardPaid}
+			{#if data.cardEnabled || data.glsEnabled}
+				<div class="mt-0.5 flex flex-wrap gap-1">
+					{#if data.glsEnabled}
+						<button
+							class="rounded px-2 py-0.5 text-[11px] font-black {shipCount ? 'bg-emerald-900/70 text-emerald-200' : 'bg-sky-700 text-white'}"
+							onclick={() => (shipOpen = true)}>{shipCount ? '🚚 Zásilka GLS ✔' : '🚚 Štítek GLS'}</button
+						>
+					{/if}
+					{#if !data.cardEnabled}
+						<!-- no card terminal -->
+					{:else if cardPaid}
 						<button
 							class="rounded bg-emerald-900/70 px-1.5 py-0.5 text-[11px] font-bold text-emerald-200"
 							onclick={() => (cardOpen = true)}>💳 Zaplaceno kartou {cardPaid.amount} Kč</button
@@ -473,6 +484,10 @@
 		<button class="btn bg-green-600">OK</button>
 		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
 	</form>
+{/if}
+
+{#if shipOpen}
+	<OrderShipping orderId={order.id} onclose={() => (shipOpen = false)} onchange={(n) => (shipCount = n)} />
 {/if}
 
 {#if contactOpen}
