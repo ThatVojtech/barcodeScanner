@@ -139,7 +139,7 @@ export async function getOrder(id: number) {
 }
 
 type ScanResult =
-	| { ok: true; message: string; done: boolean }
+	| { ok: true; message: string; done: boolean; productId: number; multiplier: number }
 	| { ok: false; unknown?: boolean; message: string };
 
 /** Picking scan: adds multiplier * count pcs to the matching order line (atomic, never exceeds requested) */
@@ -169,7 +169,7 @@ export async function scanForOrder(orderId: number, code: string, count = 1): Pr
 	if (!upd.length) return { ok: false, message: 'Souběžná změna – zkus znovu' };
 
 	const done = await refreshOrderStatus(orderId);
-	return { ok: true, message: `+${add} ks ${bc.product.name}`, done };
+	return { ok: true, message: `+${add} ks ${bc.product.name}`, done, productId: bc.productId, multiplier: bc.multiplier };
 }
 
 export async function resetLine(orderId: number, itemId: number) {

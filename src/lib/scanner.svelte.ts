@@ -9,6 +9,8 @@ type Opts = {
 	enabled?: () => boolean;
 	maxInterval?: number;
 	minLength?: number;
+	/** this listener belongs to a full-screen window itself, keep listening while it is open */
+	overlay?: boolean;
 };
 
 const IGNORED_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'Unidentified']);
@@ -30,7 +32,7 @@ export function useBarcodeScanner(opts: Opts) {
 			t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 
 		const handler = (e: KeyboardEvent) => {
-			if (ui.alert || ui.locked || ui.overlay || (opts.enabled && !opts.enabled())) return;
+			if (ui.alert || ui.locked || (ui.overlay && !opts.overlay) || (opts.enabled && !opts.enabled())) return;
 			if (typing(e.target)) return; // user typing manually -> leave it alone
 			if (IGNORED_KEYS.has(e.key)) return;
 

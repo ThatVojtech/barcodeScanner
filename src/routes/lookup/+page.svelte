@@ -7,6 +7,9 @@
 	import EanCheckMenu from '$lib/components/EanCheckMenu.svelte';
 	import ProductCard from '$lib/components/ProductCard.svelte';
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
+	import ProductLocations from '$lib/components/ProductLocations.svelte';
+	import { goto } from '$app/navigation';
+	import { getLocation, parseLocation } from '$lib/warehouse/layout';
 
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	let info = $state<any>(null);
@@ -23,6 +26,16 @@
 	let learning = $state('');
 	let manual = $state('');
 	let statusNotice = $state('');
+	// positions in the warehouse (single packages and boxes can be in different places)
+	let places = $state<{ location: string; unit: 'kus' | 'krabice' }[] | null>(null);
+	let placesOpen = $state(false);
+	async function loadPlaces(productId: number) {
+		places = null;
+		try {
+			const r = await (await fetch(`/api/locations/product/${productId}`)).json();
+			if (info?.product?.id === productId) places = r.items;
+		} catch {}
+	}
 
 
 	// Selected barcode modal (for deleting or editing a barcode)
@@ -94,6 +107,8 @@
 	async function lookup(code: string) {
 		code = code.trim();
 		if (!code) return;
+		const loc = parseLocation(code);
+		if (loc) return goto(`/pozice?loc=${loc}`);
 		priceInfo = null;
 		live = null;
 		priceArmed = false;
@@ -105,6 +120,7 @@
 				info = r;
 				ok();
 				if (r.product?.code) checkLive(r.product.code);
+				if (r.product?.id) loadPlaces(r.product.id);
 				priceLoading = true;
 				fetch(`/api/pos/price?code=${encodeURIComponent(r.product.code || code)}`)
 					.then((res) => res.json())
@@ -187,7 +203,7 @@
 
 	useBarcodeScanner({
 		onScan: lookup,
-		enabled: () => !learning && !editingBc,
+		enabled: () => !learning && !editingBc && !placesOpen,
 		onKey: (k) => {
 			if (k === '1' && info) showPurchasePrice = !showPurchasePrice;
 			else if (k === '2' && info) showTiers = !showTiers;
@@ -250,6 +266,25 @@
 			{priceArmed}
 			onOverwritePrice={overwritePohodaPrice}
 		/>
+
+		<button type="button" class="flex w-full items-center gap-2 rounded-lg bg-teal-950 px-2.5 py-2 text-left ring-1 ring-teal-700/60" onclick={() => (placesOpen = true)}>
+			<span class="text-lg">📍</span>
+			<span class="min-w-0 flex-1">
+				{#if places === null}
+					<span class="text-xs text-gray-400">Pozice…</span>
+				{:else if places.length}
+					<span class="flex flex-wrap gap-1">
+						{#each places as pl (pl.location + pl.unit)}
+							<span class="rounded bg-black/40 px-1.5 py-0.5 font-mono text-sm font-black text-teal-200">{pl.unit === 'krabice' ? '📦' : '🧴'} {pl.location}</span>
+						{/each}
+					</span>
+					<span class="block truncate text-[10px] text-gray-400">{getLocation(places[0].location)?.label}{places.length > 1 ? ` + další ${places.length - 1}` : ''}</span>
+				{:else}
+					<span class="text-sm font-black text-amber-300">Nemá pozici – nastavit</span>
+				{/if}
+			</span>
+			<span class="rounded bg-teal-700 px-2 py-1 text-xs font-black text-white">Mapa / změnit</span>
+		</button>
 
 		<div class="flex items-center justify-between text-xs font-bold text-gray-400">
 			<span>Všechny EANy produktu (klikni pro úpravu/smazání):</span>
@@ -325,6 +360,15 @@
 			</div>
 		</div>
 	</div>
+{/if}
+
+{#if placesOpen && info?.product}
+	<ProductLocations
+		product={info.product}
+		unit={(info.barcode?.multiplier ?? 1) > 1 ? 'krabice' : 'kus'}
+		onclose={() => (placesOpen = false)}
+		onchange={(p) => (places = p)}
+	/>
 {/if}
 
 {#if learning}

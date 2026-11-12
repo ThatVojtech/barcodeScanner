@@ -156,6 +156,24 @@ export const cardPayments = pgTable('card_payments', {
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
 
+/** Where a product is in the warehouse (position code from $lib/warehouse/layout). unit: kus = single packages, krabice = whole boxes */
+export const productLocations = pgTable(
+	'product_locations',
+	{
+		id: serial('id').primaryKey(),
+		productId: integer('product_id')
+			.notNull()
+			.references(() => products.id, { onDelete: 'cascade' }),
+		location: varchar('location', { length: 16 }).notNull(),
+		unit: varchar('unit', { length: 8 }).notNull().default('kus'),
+		/** pieces in the box that was scanned (1 for single packages) */
+		pack: integer('pack').notNull().default(1),
+		operatorCode: varchar('operator_code', { length: 16 }),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [uniqueIndex('product_locations_uq').on(t.productId, t.location, t.unit), index('product_locations_loc_idx').on(t.location)]
+);
+
 /** Gym card → member (the gym backend can't look up an inactive member by card), rebuilt every 6 h */
 export const gymCards = pgTable('gym_cards', {
 	card: varchar('card', { length: 16 }).primaryKey(),

@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sklad 3D – verze 3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#e9ebee; --panel:#ffffff; --ink:#1d2430; --muted:#5b6575; --line:#d3d8df;
+  --blue:#2a5ba8; --yellow:#f2c230; --chip:#eef1f5; --chip-on:#1d2430; --chip-on-ink:#ffffff;
+  --scene:#dfe3e8;
+  color-scheme: light;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#151a21; --panel:#1f2630; --ink:#e8ecf2; --muted:#9aa5b5; --line:#323b48;
+    --chip:#29313d; --chip-on:#f2c230; --chip-on-ink:#151a21; --scene:#1a2029;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#151a21; --panel:#1f2630; --ink:#e8ecf2; --muted:#9aa5b5; --line:#323b48;
+  --chip:#29313d; --chip-on:#f2c230; --chip-on-ink:#151a21; --scene:#1a2029;
+  color-scheme: dark;
+}
+*,*::before,*::after{box-sizing:inherit}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:"Archivo",system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{font-size:17px;font-weight:700;margin:0;letter-spacing:-0.01em;display:flex;align-items:center;gap:8px}
+header h1 .mark{width:14px;height:14px;background:var(--yellow);border:3px solid var(--blue);border-radius:2px}
+.tools{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+button.chip{font:inherit;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--chip);color:var(--ink);padding:7px 11px;border-radius:999px;cursor:pointer}
+button.chip[aria-pressed="true"]{background:var(--chip-on);color:var(--chip-on-ink);border-color:var(--chip-on)}
+button.chip:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#view{flex:1;position:relative;min-height:0;touch-action:none}
+#view canvas{display:block;width:100%;height:100%}
+#sheet{background:var(--panel);border-top:1px solid var(--line);padding:12px 16px 14px;min-height:96px}
+#sheet h2{margin:0 0 4px;font-size:18px;font-weight:700;display:flex;align-items:center;gap:8px}
+#sheet .tag{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--muted)}
+#sheet p{margin:2px 0;font-size:14px;color:var(--muted);line-height:1.45}
+#sheet p b{color:var(--ink);font-weight:600}
+.hint{font-size:12px;color:var(--muted);position:absolute;left:12px;bottom:10px;background:var(--panel);border:1px solid var(--line);padding:5px 9px;border-radius:8px;pointer-events:none;opacity:.92}
+#err{display:none;position:absolute;inset:0;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="mark" aria-hidden="true"></span>Sklad 3D</h1>
+  <div class="tools">
+    <button class="chip" id="b3d" aria-pressed="true">3D</button>
+    <button class="chip" id="btop" aria-pressed="false">Shora</button>
+    <button class="chip" id="bgoods" aria-pressed="true">Zboží</button>
+    <button class="chip" id="blabels" aria-pressed="true">Popisky</button>
+  </div>
+</header>
+<div id="view">
+  <div class="hint">Táhni = otáčení · dva prsty = posun a zoom · klepni na regál</div>
+  <div id="err">3D se nepodařilo načíst. Zkontroluj připojení a obnov stránku.</div>
+</div>
+<section id="sheet" aria-live="polite">
+  <h2>Klepni na regál <span class="tag">verze 3, rozměry odhadem</span></h2>
+  <p>Rozložení podle fotek z 12. 11. Rozměry jsou zatím odhad (paletová sekce 2,7 × 1,1 m), po změření je zpřesníme.</p>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(function(){
+if(!window.THREE || !THREE.OrbitControls){document.getElementById('err').style.display='flex';return;}
+
+/* ---------- data (metry, x = zleva doprava, z = od řady A k bráně) ---------- */
+const HALL={w:23,d:11.6,h:4.6};
+const UPRIGHT=4.2;
+const C={blue:0x2a5ba8,yellow:0xf2c230,wood:0xc49a63,board:0xd9bd8c,black:0x2b2f36,grey:0x9aa1a9,white:0xe9e9e6};
+
+const pallet=[], shelf=[], zones=[], props=[];
+for(let i=0;i<7;i++){
+  pallet.push({id:'A'+(i+1),row:'A',axis:'x',x:i*2.7,z:0,dep:1.1,places:3,
+    beams:i<3?[2.4]:[2.4,3.85],deck:i===0,odk:i>=4});
+}
+['B1','B2'].forEach((id,i)=>pallet.push({id,row:'B',axis:'z',x:0,z:2.6+i*2.7,dep:1.1,places:3,beams:[2.3]}));
+['C1','C2'].forEach((id,i)=>pallet.push({id,row:'C',axis:'z',x:3.6,z:5.6+i*2.7,dep:1.0,places:3,beams:[2.3]}));
+pallet.push({id:'D1',row:'D',axis:'z',x:4.6,z:5.6,dep:1.0,places:3,beams:[0.15,2.75],low:true});
+pallet.push({id:'D2',row:'D',axis:'z',x:4.6,z:8.3,dep:1.0,places:3,beams:[2.3]});
+
+// malé regály: každý fyzický regál zvlášť, QR = regál + police (police 1 = dole)
+// Blok má strany A a B (zády k sobě) a případně čelní regál C. Číslo regálu ve straně: 1 = u čela (blíž ke středu haly).
+function block(id,x,units,n,colA,colB,cap,capCol){
+  const len=units.reduce((a,b)=>a+b,0), z0=11.0-len;
+  [['A',x,colA],['B',x+0.5,colB]].forEach(([side,sx,col])=>{
+    let z=z0;
+    units.forEach((L,i)=>{shelf.push({id:id+side+(i+1),kind:'side',block:id,side,idx:i+1,count:units.length,axis:'z',x:sx,z,units:[L],dep:0.5,n,col});z+=L;});
+  });
+  if(cap) shelf.push({id:id+'C',kind:'cap',block:id,axis:'x',x:x,z:z0-0.5,units:[1.0],dep:0.5,n,col:capCol});
+}
+block('S1',8.2,[1.8,1.8],4,C.black,C.black,true,C.black);
+block('S2',10.4,[1.8,1.8],4,C.black,C.black,true,C.black);
+block('S3',12.6,[0.9,0.9,0.9,0.9,0.9,0.9],5,C.black,C.black,false);
+block('S4',14.8,[1.2,1.2,1.2,1.2],5,C.grey,C.white,true,C.white);
+shelf.push({id:'K1',kind:'conn',between:'S1 a S2',axis:'x',x:9.2,z:10.5,units:[1.2],dep:0.5,n:5,col:C.black});
+shelf.push({id:'K2',kind:'conn',between:'S2 a S3',axis:'x',x:11.4,z:10.5,units:[1.2],dep:0.5,n:5,col:C.grey});
+shelf.push({id:'K3',kind:'conn',between:'S3 a S4',axis:'x',x:13.6,z:10.5,units:[1.2],dep:0.5,n:3,col:C.white,h:1.4});
+shelf.push({id:'E1',kind:'e',axis:'z',x:19.4,z:0,units:[1.8],dep:0.5,n:4,col:C.black});
+shelf.push({id:'E2',kind:'e',axis:'z',x:21.4,z:0,units:[1.8],dep:0.5,n:4,col:C.black});
+
+zones.push({id:'Před oknem mezi A1 a B1',x:0.1,z:1.3,w:1.2,d:1.2,n:1});
+zones.push({id:'Mezi E1 a E2',x:20.0,z:0.2,w:1.3,d:1.3,n:1});
+zones.push({id:'Střed haly',x:3.5,z:1.9,w:9.5,d:2.7,n:10});
+zones.push({id:'Ulička B–C',x:1.15,z:5.6,w:2.4,d:5.2,n:8});
+zones.push({id:'Ulička D–S1',x:5.65,z:6.4,w:2.45,d:3.5,n:6});
+
+/* ---------- three setup ---------- */
+const view=document.getElementById('view');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+view.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(45,1,0.1,200);
+const controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.maxPolarAngle=Math.PI/2.05; controls.minDistance=3; controls.maxDistance=60;
+const CENTER=new THREE.Vector3(11.5,0,5.8);
+scene.add(new THREE.HemisphereLight(0xffffff,0x8a8f96,0.85));
+const sun=new THREE.DirectionalLight(0xffffff,0.55); sun.position.set(-10,20,8); scene.add(sun);
+
+function themeBg(){const v=getComputedStyle(document.documentElement).getPropertyValue('--scene').trim()||'#dfe3e8';scene.background=new THREE.Color(v);}
+themeBg();
+try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',themeBg);}catch(e){}
+
+const U=new THREE.BoxGeometry(1,1,1);
+const mats={};
+function mat(c,o){const k=c+'|'+(o?JSON.stringify(o):'');return mats[k]||(mats[k]=new THREE.MeshLambertMaterial(Object.assign({color:c},o||{})));}
+function box(p,cx,cy,cz,sx,sy,sz,c,o){const m=new THREE.Mesh(U,mat(c,o));m.scale.set(sx,sy,sz);m.position.set(cx,cy,cz);p.add(m);return m;}
+
+// seeded random
+let seed=7; function rnd(){seed=(seed*16807)%2147483647;return (seed-1)/2147483646;}
+const GOODS=[0xf3f3f1,0xf3f3f1,0xc9a26b,0xc9a26b,0x25282d,0xe8742a,0xf3f3f1];
+function pick(){return GOODS[Math.floor(rnd()*GOODS.length)];}
+
+const selectables=[], goodsGroups=[], labels=[];
+function placeGroup(g,def){
+  if(def.axis==='z'){g.rotation.y=-Math.PI/2;g.position.set(def.x+def.dep,0,def.z);}
+  else g.position.set(def.x,0,def.z);
+}
+
+/* floor + walls */
+box(scene,HALL.w/2,-0.02,HALL.d/2,HALL.w,0.04,HALL.d,0xc4c7cb);
+const wallMat={transparent:true,opacity:0.18};
+box(scene,HALL.w/2,HALL.h/2,-0.05,HALL.w,HALL.h,0.1,0x9aa3ad,wallMat);
+box(scene,-0.05,HALL.h/2,HALL.d/2,0.1,HALL.h,HALL.d,0x9aa3ad,wallMat);
+box(scene,HALL.w+0.05,HALL.h/2,HALL.d/2,0.1,HALL.h,HALL.d,0x9aa3ad,wallMat);
+const gate={x0:16.2,x1:19.6};
+box(scene,gate.x0/2,HALL.h/2,HALL.d+0.05,gate.x0,HALL.h,0.1,0x9aa3ad,wallMat);
+box(scene,(gate.x1+HALL.w)/2,HALL.h/2,HALL.d+0.05,HALL.w-gate.x1,HALL.h,0.1,0x9aa3ad,wallMat);
+box(scene,(gate.x0+gate.x1)/2,0.02,HALL.d+0.05,gate.x1-gate.x0,0.04,0.3,0xf2a316);
+box(scene,gate.x0,1.8,HALL.d+0.05,0.12,3.6,0.12,0xf2a316);
+box(scene,gate.x1,1.8,HALL.d+0.05,0.12,3.6,0.12,0xf2a316);
+
+/* pallet rack section */
+function buildPallet(def){
+  const g=new THREE.Group(), goods=new THREE.Group(); g.add(goods); goodsGroups.push(goods);
+  const L=2.7,D=def.dep;
+  [0,L].forEach(x=>{[0.04,D-0.04].forEach(z=>box(g,x,UPRIGHT/2,z,0.08,UPRIGHT,0.08,C.blue));
+    [0.5,1.8,3.1].forEach(y=>box(g,x,y,D/2,0.05,0.05,D-0.08,C.blue));});
+  def.beams.forEach(h=>{box(g,L/2,h,0.04,L,0.12,0.06,C.yellow);box(g,L/2,h,D-0.04,L,0.12,0.06,C.yellow);});
+  if(def.deck) box(g,L/2,def.beams[0]+0.08,D/2,L-0.1,0.04,D-0.1,C.board);
+  const levels=def.low?def.beams.map(h=>h+0.06):[0].concat(def.beams.map(h=>h+0.06));
+  levels.forEach((base,li)=>{
+    const next=li<levels.length-1?levels[li+1]-0.2:base+1.4;
+    const clear=Math.min(1.4,next-base);
+    for(let p=0;p<def.places;p++){
+      if(rnd()<0.12) continue;
+      const px=(p+0.5)*L/def.places, pw=L/def.places-0.12;
+      box(goods,px,base+0.07,D/2,pw,0.14,D-0.15,C.wood);
+      const h=Math.max(0.3,Math.min(clear-0.2,0.5+rnd()*0.9));
+      box(goods,px,base+0.14+h/2,D/2,pw-0.05,h,D-0.2,pick());
+    }
+  });
+  placeGroup(g,def);
+  const isTop3=def.beams.length===2&&!def.low;
+  g.userData.sel={id:def.id,title:'Paletový regál '+def.id,info:palletInfo(def)};
+  scene.add(g); selectables.push(g);
+  label(def.id,g,UPRIGHT+0.5);
+}
+function palletInfo(def){
+  const floors=def.low?def.beams.length:def.beams.length+1;
+  const qr=[]; for(let f=1;f<=floors;f++){ if(def.odk&&f===floors) continue; qr.push(def.id+'-'+f); }
+  const out=['<b>Patra:</b> '+floors+(def.low?' (spodní nosník nad podlahou + horní)':' (podlaha + '+def.beams.length+(def.beams.length>1?' nosníky':' nosník')+')')+', 3 palety vedle sebe',
+    '<b>QR (jedno na patro):</b> '+qr.join(', ')+(def.low?' – patro 1 = spodní nosník':' – patro 1 = podlaha')];
+  if(def.deck) out.push('Na nosníku je deska místo palet.');
+  if(def.odk) out.push('Horní patro je odkladiště: bez QR a bez evidence.');
+  if(def.id==='D1') out.push('Vzadu je C a D spojuje výztuha, není to úroveň na zboží.');
+  return out;
+}
+/* shelving */
+function buildShelf(def){
+  const g=new THREE.Group(), goods=new THREE.Group(); g.add(goods); goodsGroups.push(goods);
+  const H=def.h||(def.n>=5?2.0:1.8), D=def.dep;
+  let x=0;
+  def.units.forEach(L=>{
+    [[0,0.02],[0,D-0.02],[L,0.02],[L,D-0.02]].forEach(([px,pz])=>box(g,x+px,H/2,pz,0.04,H,0.04,def.col));
+    for(let k=0;k<def.n;k++){
+      const y=0.1+k*(H-0.12)/(def.n-1);
+      box(g,x+L/2,y,D/2,L-0.03,0.025,D-0.03,C.board);
+      box(g,x+L/2,y,0.02,L,0.05,0.03,def.col);
+      const gap=k<def.n-1?(H-0.12)/(def.n-1)-0.06:0.35;
+      let cx=x+0.05;
+      while(cx<x+L-0.18){
+        const w=0.12+rnd()*0.28; if(cx+w>x+L-0.04) break;
+        if(rnd()>0.18){const h=Math.min(gap,0.12+rnd()*0.3);box(goods,cx+w/2,y+0.013+h/2,D/2,w-0.02,h,D-0.12,pick());}
+        cx+=w;
+      }
+    }
+    x+=L;
+  });
+  placeGroup(g,def);
+  g.userData.sel={id:def.id,title:shelfTitle(def),info:shelfInfo(def)};
+  scene.add(g); selectables.push(g);
+  if(def.kind==='side') label(def.id,g,H+0.35,x/2,def.side==='A'?D+0.2:-0.2,0.5);
+  else label(def.id,g,H+0.35,x/2,D/2,def.kind!=='e');
+}
+function shelfTitle(def){
+  if(def.kind==='side') return 'Regál '+def.id;
+  if(def.kind==='cap') return 'Regál '+def.id+' (čelo bloku '+def.block+')';
+  if(def.kind==='conn') return 'Spojovací regál '+def.id;
+  return 'Regál '+def.id;
+}
+function shelfQr(def){ const q=[]; for(let k=1;k<=def.n;k++) q.push(def.id+'-'+k); return q.join(', ')+' – police 1 = dole'; }
+const FACES={S1A:'k regálům D',S1B:'k S2A',S2A:'k S1B',S2B:'k S3A',S3A:'k S2B',S3B:'k S4A',S4A:'k S3B',S4B:'k bráně'};
+function shelfInfo(def){
+  const col={[C.black]:'černý',[C.grey]:'šedý pozinkovaný',[C.white]:'bílý'}[def.col];
+  if(def.kind==='side') return ['<b>Blok '+def.block+', strana '+def.side+'</b> (čelem '+(FACES[def.block+def.side]||'')+'), regál '+def.idx+' z '+def.count+' – 1 je u čela, '+def.count+' u stěny s okny',
+    '<b>Police:</b> '+def.n+', '+col,'<b>QR:</b> '+shelfQr(def)];
+  if(def.kind==='cap') return ['Uzavírá blok '+def.block+' na straně do středu haly.','<b>Police:</b> '+def.n+', '+col,'<b>QR:</b> '+shelfQr(def)];
+  if(def.kind==='conn') return ['Na konci uličky mezi '+def.between+', u stěny s okny.','<b>Police:</b> '+def.n+', '+col,'<b>QR:</b> '+shelfQr(def)];
+  return ['Kolmo ke zdi u konce řady A.','<b>Police:</b> '+def.n+', '+col,'<b>QR:</b> '+shelfQr(def)];
+}
+/* floor zones */
+function buildZone(z){
+  const g=new THREE.Group(), goods=new THREE.Group(); g.add(goods); goodsGroups.push(goods);
+  box(g,z.w/2,0.005,z.d/2,z.w,0.01,z.d,0x8f969e,{transparent:true,opacity:0.35});
+  const cols=Math.max(1,Math.floor(z.w/1.15)), rows=Math.ceil(z.n/cols);
+  let k=0;
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    if(k++>=z.n) break;
+    const cx=(c+0.5)*z.w/cols, cz=(r+0.5)*z.d/rows;
+    box(goods,cx,0.07,cz,1.0,0.14,1.0,C.wood);
+    const h=0.6+rnd()*1.0; box(goods,cx,0.14+h/2,cz,0.95,h,0.95,pick());
+  }
+  g.position.set(z.x,0,z.z);
+  g.userData.sel={id:z.id,title:'Palety na zemi: '+z.id,info:['Volné stání palet mimo regály.','Bez QR, případně jeden QR na stole.']};
+  scene.add(g); selectables.push(g);
+}
+
+/* props */
+function prop(name,x,z,w,d,h,col,info){
+  const g=new THREE.Group(); box(g,w/2,h/2,d/2,w,h,d,col); g.position.set(x,0,z);
+  if(name==='Vysokozdvižný vozík'){box(g,w/2,1.6,0.08,w*0.8,3.2,0.12,0x4a4f57);}
+  if(name==='Paletový vozík Jungheinrich'){box(g,w/2,1.1,0.1,w*0.9,2.2,0.12,0x4a4f57);}
+  g.userData.sel={id:name,title:name,info:[info]}; scene.add(g); selectables.push(g); return g;
+}
+prop('Palety v černé fólii',0.1,8.2,1.2,1.8,1.9,0x1c1f24,'Zabalené palety FA v rohu za B2.');
+prop('Paleta v černé fólii',13.7,4.6,1.0,1.1,1.7,0x1c1f24,'Stojí na vstupu do uličky mezi S3 a S4.');
+prop('Paletový vozík Jungheinrich',6.7,10.0,0.8,1.4,1.3,0xf2b705,'Parkuje na konci uličky D–S1 u stěny.');
+prop('Vysokozdvižný vozík',16.4,8.4,1.2,2.6,1.3,0xe0622a,'Nissan, parkuje u brány vedle S4b.');
+prop('PC',HALL.w-1.7,2.0,1.6,0.8,0.8,0x7d6a52,'Pracovní stůl s počítačem u kanceláře.');
+prop('Balicí stůl',HALL.w-1.1,2.9,1.0,3.9,0.85,0xa9b0b8,'Balení zásilek.');
+box(scene,(HALL.w)-0.02,1.05,8.6,0.06,2.1,1.0,0x6b4f35);
+// výztuha mezi C a D
+box(scene,4.6,1.4,8.3,0.05,0.1,5.4,C.yellow);
+// okno v levé stěně za paletou mezi A1 a B1
+box(scene,0.01,1.6,1.9,0.04,1.2,1.1,0x9fc6e8,{transparent:true,opacity:0.7});
+
+pallet.forEach(buildPallet); shelf.forEach(buildShelf); zones.forEach(buildZone);
+
+/* labels */
+function label(text,parent,y,lx,lz,small){
+  const cv=document.createElement('canvas'); cv.width=256; cv.height=112;
+  const x=cv.getContext('2d');
+  x.fillStyle='rgba(29,36,48,0.88)'; roundRect(x,8,10,240,92,22); x.fill();
+  x.fillStyle='#ffffff'; x.font='700 56px Archivo, system-ui, sans-serif'; x.textAlign='center'; x.textBaseline='middle';
+  x.fillText(text,128,58);
+  const tex=new THREE.CanvasTexture(cv);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:false,transparent:true}));
+  const s=typeof small==='number'?small:small?0.7:1; sp.scale.set(1.25*s,0.55*s,1); sp.renderOrder=10;
+  sp.position.set(lx!==undefined?lx:1.35,y,lz!==undefined?lz:0.5);
+  parent.add(sp); labels.push(sp);
+}
+function roundRect(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();}
+// brána label
+(function(){const g=new THREE.Group();g.position.set((gate.x0+gate.x1)/2-1.35,0,HALL.d-0.5);scene.add(g);label('Brána',g,2.4,1.35,0.5);})();
+
+/* camera presets */
+function set3D(){camera.position.set(CENTER.x+9,15,CENTER.z+17);controls.target.copy(CENTER);controls.update();}
+function setTop(){camera.position.set(CENTER.x,30,CENTER.z+0.01);controls.target.copy(CENTER);controls.update();}
+set3D();
+
+/* selection */
+let helper=null;
+const ray=new THREE.Raycaster(), ndc=new THREE.Vector2();
+let downX=0,downY=0;
+renderer.domElement.addEventListener('pointerdown',e=>{downX=e.clientX;downY=e.clientY;});
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(Math.hypot(e.clientX-downX,e.clientY-downY)>6) return;
+  const r=renderer.domElement.getBoundingClientRect();
+  ndc.set(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(ndc,camera);
+  const hits=ray.intersectObjects(selectables,true).filter(h=>h.object.type==='Mesh');
+  if(!hits.length){select(null);return;}
+  let o=hits[0].object; while(o&&!o.userData.sel) o=o.parent;
+  select(o);
+});
+const sheet=document.getElementById('sheet');
+function select(g){
+  if(helper){scene.remove(helper);helper=null;}
+  if(!g){sheet.innerHTML='<h2>Klepni na regál <span class="tag">verze 3, rozměry odhadem</span></h2><p>Rozložení podle fotek z 12. 11. Rozměry jsou zatím odhad, po změření je zpřesníme.</p>';return;}
+  const b=new THREE.Box3().setFromObject(g); helper=new THREE.Box3Helper(b,0xe8342a); scene.add(helper);
+  const s=g.userData.sel;
+  sheet.innerHTML='<h2>'+s.title+'</h2>'+s.info.map(t=>'<p>'+t+'</p>').join('');
+}
+
+/* toolbar */
+const b3d=document.getElementById('b3d'),btop=document.getElementById('btop'),bg=document.getElementById('bgoods'),bl=document.getElementById('blabels');
+b3d.onclick=()=>{set3D();b3d.setAttribute('aria-pressed','true');btop.setAttribute('aria-pressed','false');};
+btop.onclick=()=>{setTop();btop.setAttribute('aria-pressed','true');b3d.setAttribute('aria-pressed','false');};
+bg.onclick=()=>{const on=bg.getAttribute('aria-pressed')!=='true';bg.setAttribute('aria-pressed',String(on));goodsGroups.forEach(g=>g.visible=on);};
+bl.onclick=()=>{const on=bl.getAttribute('aria-pressed')!=='true';bl.setAttribute('aria-pressed',String(on));labels.forEach(l=>l.visible=on);};
+
+/* resize + loop */
+function resize(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/Math.max(h,1);camera.updateProjectionMatrix();}
+new ResizeObserver(resize).observe(view); resize();
+(function loop(){controls.update();renderer.render(scene,camera);requestAnimationFrame(loop);})();
+})();
+</script>
+</body>
+</html>

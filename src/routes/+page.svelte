@@ -2,6 +2,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ui } from '$lib/feedback.svelte';
+	import { parseLocation } from '$lib/warehouse/layout';
 
 	let { data } = $props();
 
@@ -12,7 +13,8 @@
 		{ k: '4', href: '/sync', label: 'Synchronizace Pohoda', cls: 'bg-purple-700' },
 		{ k: '5', href: '/pos', label: 'Pokladna (POS)', cls: 'bg-rose-600' },
 		...(data.canBank ? [{ k: '6', href: '/bank', label: 'Pohyby na účtu', cls: 'bg-cyan-800' }] : []),
-		...(data.gym ? [{ k: '7', href: '/gym', label: 'Fitko – karta člena', cls: 'bg-lime-700' }] : [])
+		...(data.gym ? [{ k: '7', href: '/gym', label: 'Fitko – karta člena', cls: 'bg-lime-700' }] : []),
+		{ k: '8', href: '/pozice', label: 'Mapa skladu & pozice', cls: 'bg-teal-700' }
 	]);
 
 	// The PIN lock is client-side: reload the menu flags after each login / logout
@@ -24,7 +26,11 @@
 	});
 
 	useBarcodeScanner({
-		onScan: (code) => goto(`/lookup?code=${encodeURIComponent(code)}`),
+		onScan: (code) => {
+			// a position QR opens the map with that place lit up
+			const loc = parseLocation(code);
+			goto(loc ? `/pozice?loc=${loc}` : `/lookup?code=${encodeURIComponent(code)}`);
+		},
 		onKey: (k) => {
 			const it = items.find((i) => i.k === k);
 			if (it) goto(it.href);

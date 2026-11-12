@@ -101,6 +101,17 @@ const initPromise = pglite
 		);
 		ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS order_id integer;
 
+		CREATE TABLE IF NOT EXISTS product_locations (
+			id serial PRIMARY KEY,
+			product_id integer NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+			location varchar(16) NOT NULL,
+			unit varchar(8) NOT NULL DEFAULT 'kus',
+			pack integer NOT NULL DEFAULT 1,
+			operator_code varchar(16),
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS product_locations_uq ON product_locations (product_id, location, unit);
+		CREATE INDEX IF NOT EXISTS product_locations_loc_idx ON product_locations (location);
 		CREATE TABLE IF NOT EXISTS gym_cards (
 			card varchar(16) PRIMARY KEY,
 			customer_id integer NOT NULL,

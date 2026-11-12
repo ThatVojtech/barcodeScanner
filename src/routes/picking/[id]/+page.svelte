@@ -8,6 +8,8 @@
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import LearnModal from '$lib/components/LearnModal.svelte';
+	import ProductLocations from '$lib/components/ProductLocations.svelte';
+	import { parseLocation } from '$lib/warehouse/layout';
 
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
@@ -42,6 +44,15 @@
 	let shipOpen = $state(false);
 	let shipCount = $state(data.shipmentCount);
 
+	// Positions: shown on each line; a product without one asks "Kde je zboží?" right after its scan
+	// svelte-ignore state_referenced_locally
+	let locMap = $state<Record<number, { location: string; unit: 'kus' | 'krabice' }[]>>(data.locations);
+	let locOpen = $state<{ product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice'; ask: boolean } | null>(null);
+	const skipAsk = new Set<number>();
+	function openLoc(product: { id: number; code: string; name: string }, unit: 'kus' | 'krabice' = 'kus', ask = false) {
+		locOpen = { product, unit, ask };
+	}
+
 	async function post(body: object) {
 		busy = true;
 		try {
@@ -63,6 +74,11 @@
 	}
 
 	async function scan(code: string, count = 1) {
+		if (parseLocation(code)) {
+			buzz();
+			lastMsg = `To je QR pozice ${parseLocation(code)} – pozici produktu změníš přes 📍 u položky`;
+			return;
+		}
 		// If swap mode is open for an item, scanning a barcode swaps that item automatically!
 		if (swapItemId !== null) {
 			await swapByBarcode(swapItemId, code);
@@ -74,6 +90,11 @@
 			ok();
 			lastCode = code;
 			lastMsg = r.message;
+			const it = r.productId ? order.items.find((i) => i.productId === r.productId) : null;
+			if (it && !locMap[it.productId]?.length && !skipAsk.has(it.productId)) {
+				skipAsk.add(it.productId);
+				openLoc(it.product, (r.multiplier ?? 1) > 1 ? 'krabice' : 'kus', true);
+			}
 		} else if (r.unknown) {
 			buzz();
 			learning = code;
@@ -210,7 +231,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -303,6 +324,12 @@
 						<div class="text-xs font-bold leading-snug text-white">{it.product.name}</div>
 						<div class="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-300">
 							<span class="font-mono font-semibold">{it.product.code}</span>
+							<button
+								type="button"
+								class="rounded px-1.5 py-0.5 font-mono font-black {locMap[it.productId]?.length ? 'bg-teal-800 text-teal-100' : 'bg-gray-800 text-gray-400'}"
+								onclick={() => openLoc(it.product)}
+								>📍 {locMap[it.productId]?.length ? locMap[it.productId].map((l) => l.location).join(' · ') : '?'}</button
+							>
 							{#if it.originalProduct}
 								<span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-300">
 									🔄 Záměna za: <span class="line-through">{it.originalProduct.code} – {it.originalProduct.name}</span>
@@ -558,6 +585,18 @@
 		onclose={() => (cardOpen = false)}
 		onpaid={(p) => (cardPaid = { amount: p.price / 100, transId: p.transId })}
 	/>
+{/if}
+
+{#if locOpen}
+	{#key locOpen.product.id}
+		<ProductLocations
+			product={locOpen.product}
+			unit={locOpen.unit}
+			mode={locOpen.ask ? 'ask' : 'view'}
+			onclose={() => (locOpen = null)}
+			onchange={(p) => locOpen && (locMap = { ...locMap, [locOpen.product.id]: p.map((x) => ({ location: x.location, unit: x.unit })) })}
+		/>
+	{/key}
 {/if}
 
 {#if learning}

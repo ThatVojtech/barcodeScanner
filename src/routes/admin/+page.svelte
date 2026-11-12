@@ -171,6 +171,15 @@
 
 	<!-- Label printer: Zebra on the warehouse PC via the print agent -->
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
+		<h2 class="text-lg font-black">Pozice ve skladu</h2>
+		<p class="text-sm text-gray-400">QR štítky na regály (jeden na regál a patro / polici). Po naskenování čtečka ukáže místo na mapě.</p>
+		<div class="flex flex-wrap gap-2">
+			<a href="/admin/pozice-qr" class="rounded-lg bg-teal-700 px-3 py-2 text-sm font-black text-white">🖨 Vytisknout QR štítky pozic</a>
+			<a href="/pozice" class="rounded-lg bg-gray-800 px-3 py-2 text-sm font-black">📍 Mapa skladu</a>
+		</div>
+	</section>
+
+	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
 		<h2 class="text-lg font-black">Tiskárna štítků (Zebra)</h2>
 		{#if data.printing.agent && data.printing.agent.ago < 30}
 			<p class="text-xs font-bold text-emerald-300">

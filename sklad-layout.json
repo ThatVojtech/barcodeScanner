@@ -1,0 +1,1092 @@
+{
+  "popis": "Rozložení skladu, verze 3 (12. 11. 2026). Metry. Osa x = podél řady A zleva doprava (A1 u levé stěny), osa z = od stěny s řadou A směrem k bráně. Rozměry jsou zatím odhad, po změření zpřesnit.",
+  "hala": {
+    "sirka_x": 23,
+    "hloubka_z": 11.6,
+    "vyska": 4.6,
+    "brana": {
+      "stena": "spodní (z = hloubka_z)",
+      "x_od": 16.2,
+      "x_do": 19.6
+    }
+  },
+  "paletove_sekce": [
+    {
+      "id": "A1",
+      "rada": "A",
+      "x": 0,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": true,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "A1-1",
+        "A1-2"
+      ]
+    },
+    {
+      "id": "A2",
+      "rada": "A",
+      "x": 2.7,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "A2-1",
+        "A2-2"
+      ]
+    },
+    {
+      "id": "A3",
+      "rada": "A",
+      "x": 5.4,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "A3-1",
+        "A3-2"
+      ]
+    },
+    {
+      "id": "A4",
+      "rada": "A",
+      "x": 8.100000000000001,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4,
+        3.85
+      ],
+      "pater": 3,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "A4-1",
+        "A4-2",
+        "A4-3"
+      ]
+    },
+    {
+      "id": "A5",
+      "rada": "A",
+      "x": 10.8,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4,
+        3.85
+      ],
+      "pater": 3,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": true,
+      "qr": [
+        "A5-1",
+        "A5-2"
+      ]
+    },
+    {
+      "id": "A6",
+      "rada": "A",
+      "x": 13.5,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4,
+        3.85
+      ],
+      "pater": 3,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": true,
+      "qr": [
+        "A6-1",
+        "A6-2"
+      ]
+    },
+    {
+      "id": "A7",
+      "rada": "A",
+      "x": 16.200000000000003,
+      "z": 0,
+      "osa": "x",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.4,
+        3.85
+      ],
+      "pater": 3,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": true,
+      "qr": [
+        "A7-1",
+        "A7-2"
+      ]
+    },
+    {
+      "id": "B1",
+      "rada": "B",
+      "x": 0,
+      "z": 2.6,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.3
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "B1-1",
+        "B1-2"
+      ]
+    },
+    {
+      "id": "B2",
+      "rada": "B",
+      "x": 0,
+      "z": 5.300000000000001,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1.1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.3
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "B2-1",
+        "B2-2"
+      ]
+    },
+    {
+      "id": "C1",
+      "rada": "C",
+      "x": 3.6,
+      "z": 5.6,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.3
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "C1-1",
+        "C1-2"
+      ]
+    },
+    {
+      "id": "C2",
+      "rada": "C",
+      "x": 3.6,
+      "z": 8.3,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.3
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "C2-1",
+        "C2-2"
+      ]
+    },
+    {
+      "id": "D1",
+      "rada": "D",
+      "x": 4.6,
+      "z": 5.6,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        0.15,
+        2.75
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": true,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "D1-1",
+        "D1-2"
+      ]
+    },
+    {
+      "id": "D2",
+      "rada": "D",
+      "x": 4.6,
+      "z": 8.3,
+      "osa": "z",
+      "delka": 2.7,
+      "hloubka": 1,
+      "vyska_stojny": 4.2,
+      "mist_vedle_sebe": 3,
+      "nosniky_vysky": [
+        2.3
+      ],
+      "pater": 2,
+      "spodni_nosnik_misto_podlahy": false,
+      "deska_na_nosniku": false,
+      "horni_patro_odkladiste": false,
+      "qr": [
+        "D2-1",
+        "D2-2"
+      ]
+    }
+  ],
+  "male_regaly": [
+    {
+      "id": "S1A1",
+      "typ": "regál ve straně bloku",
+      "blok": "S1",
+      "strana": "A",
+      "poradi": 1,
+      "x": 8.2,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S1A1-1",
+        "S1A1-2",
+        "S1A1-3",
+        "S1A1-4"
+      ]
+    },
+    {
+      "id": "S1A2",
+      "typ": "regál ve straně bloku",
+      "blok": "S1",
+      "strana": "A",
+      "poradi": 2,
+      "x": 8.2,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S1A2-1",
+        "S1A2-2",
+        "S1A2-3",
+        "S1A2-4"
+      ]
+    },
+    {
+      "id": "S1B1",
+      "typ": "regál ve straně bloku",
+      "blok": "S1",
+      "strana": "B",
+      "poradi": 1,
+      "x": 8.7,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S1B1-1",
+        "S1B1-2",
+        "S1B1-3",
+        "S1B1-4"
+      ]
+    },
+    {
+      "id": "S1B2",
+      "typ": "regál ve straně bloku",
+      "blok": "S1",
+      "strana": "B",
+      "poradi": 2,
+      "x": 8.7,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S1B2-1",
+        "S1B2-2",
+        "S1B2-3",
+        "S1B2-4"
+      ]
+    },
+    {
+      "id": "S1C",
+      "typ": "čelní regál bloku (uzavírá blok)",
+      "blok": "S1",
+      "strana": null,
+      "x": 8.2,
+      "z": 6.9,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "delka": 1,
+      "qr": [
+        "S1C-1",
+        "S1C-2",
+        "S1C-3",
+        "S1C-4"
+      ]
+    },
+    {
+      "id": "S2A1",
+      "typ": "regál ve straně bloku",
+      "blok": "S2",
+      "strana": "A",
+      "poradi": 1,
+      "x": 10.4,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S2A1-1",
+        "S2A1-2",
+        "S2A1-3",
+        "S2A1-4"
+      ]
+    },
+    {
+      "id": "S2A2",
+      "typ": "regál ve straně bloku",
+      "blok": "S2",
+      "strana": "A",
+      "poradi": 2,
+      "x": 10.4,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S2A2-1",
+        "S2A2-2",
+        "S2A2-3",
+        "S2A2-4"
+      ]
+    },
+    {
+      "id": "S2B1",
+      "typ": "regál ve straně bloku",
+      "blok": "S2",
+      "strana": "B",
+      "poradi": 1,
+      "x": 10.9,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S2B1-1",
+        "S2B1-2",
+        "S2B1-3",
+        "S2B1-4"
+      ]
+    },
+    {
+      "id": "S2B2",
+      "typ": "regál ve straně bloku",
+      "blok": "S2",
+      "strana": "B",
+      "poradi": 2,
+      "x": 10.9,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 1.8,
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "qr": [
+        "S2B2-1",
+        "S2B2-2",
+        "S2B2-3",
+        "S2B2-4"
+      ]
+    },
+    {
+      "id": "S2C",
+      "typ": "čelní regál bloku (uzavírá blok)",
+      "blok": "S2",
+      "strana": null,
+      "x": 10.4,
+      "z": 6.9,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "delka": 1,
+      "qr": [
+        "S2C-1",
+        "S2C-2",
+        "S2C-3",
+        "S2C-4"
+      ]
+    },
+    {
+      "id": "S3A1",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 1,
+      "x": 12.6,
+      "z": 5.6,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A1-1",
+        "S3A1-2",
+        "S3A1-3",
+        "S3A1-4",
+        "S3A1-5"
+      ]
+    },
+    {
+      "id": "S3A2",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 2,
+      "x": 12.6,
+      "z": 6.5,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A2-1",
+        "S3A2-2",
+        "S3A2-3",
+        "S3A2-4",
+        "S3A2-5"
+      ]
+    },
+    {
+      "id": "S3A3",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 3,
+      "x": 12.6,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A3-1",
+        "S3A3-2",
+        "S3A3-3",
+        "S3A3-4",
+        "S3A3-5"
+      ]
+    },
+    {
+      "id": "S3A4",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 4,
+      "x": 12.6,
+      "z": 8.3,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A4-1",
+        "S3A4-2",
+        "S3A4-3",
+        "S3A4-4",
+        "S3A4-5"
+      ]
+    },
+    {
+      "id": "S3A5",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 5,
+      "x": 12.6,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A5-1",
+        "S3A5-2",
+        "S3A5-3",
+        "S3A5-4",
+        "S3A5-5"
+      ]
+    },
+    {
+      "id": "S3A6",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "A",
+      "poradi": 6,
+      "x": 12.6,
+      "z": 10.1,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3A6-1",
+        "S3A6-2",
+        "S3A6-3",
+        "S3A6-4",
+        "S3A6-5"
+      ]
+    },
+    {
+      "id": "S3B1",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 1,
+      "x": 13.1,
+      "z": 5.6,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B1-1",
+        "S3B1-2",
+        "S3B1-3",
+        "S3B1-4",
+        "S3B1-5"
+      ]
+    },
+    {
+      "id": "S3B2",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 2,
+      "x": 13.1,
+      "z": 6.5,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B2-1",
+        "S3B2-2",
+        "S3B2-3",
+        "S3B2-4",
+        "S3B2-5"
+      ]
+    },
+    {
+      "id": "S3B3",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 3,
+      "x": 13.1,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B3-1",
+        "S3B3-2",
+        "S3B3-3",
+        "S3B3-4",
+        "S3B3-5"
+      ]
+    },
+    {
+      "id": "S3B4",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 4,
+      "x": 13.1,
+      "z": 8.3,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B4-1",
+        "S3B4-2",
+        "S3B4-3",
+        "S3B4-4",
+        "S3B4-5"
+      ]
+    },
+    {
+      "id": "S3B5",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 5,
+      "x": 13.1,
+      "z": 9.2,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B5-1",
+        "S3B5-2",
+        "S3B5-3",
+        "S3B5-4",
+        "S3B5-5"
+      ]
+    },
+    {
+      "id": "S3B6",
+      "typ": "regál ve straně bloku",
+      "blok": "S3",
+      "strana": "B",
+      "poradi": 6,
+      "x": 13.1,
+      "z": 10.1,
+      "osa": "z",
+      "delka": 0.9,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "qr": [
+        "S3B6-1",
+        "S3B6-2",
+        "S3B6-3",
+        "S3B6-4",
+        "S3B6-5"
+      ]
+    },
+    {
+      "id": "S4A1",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "A",
+      "poradi": 1,
+      "x": 14.8,
+      "z": 6.2,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "šedá pozinkovaná",
+      "qr": [
+        "S4A1-1",
+        "S4A1-2",
+        "S4A1-3",
+        "S4A1-4",
+        "S4A1-5"
+      ]
+    },
+    {
+      "id": "S4A2",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "A",
+      "poradi": 2,
+      "x": 14.8,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "šedá pozinkovaná",
+      "qr": [
+        "S4A2-1",
+        "S4A2-2",
+        "S4A2-3",
+        "S4A2-4",
+        "S4A2-5"
+      ]
+    },
+    {
+      "id": "S4A3",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "A",
+      "poradi": 3,
+      "x": 14.8,
+      "z": 8.6,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "šedá pozinkovaná",
+      "qr": [
+        "S4A3-1",
+        "S4A3-2",
+        "S4A3-3",
+        "S4A3-4",
+        "S4A3-5"
+      ]
+    },
+    {
+      "id": "S4A4",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "A",
+      "poradi": 4,
+      "x": 14.8,
+      "z": 9.8,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "šedá pozinkovaná",
+      "qr": [
+        "S4A4-1",
+        "S4A4-2",
+        "S4A4-3",
+        "S4A4-4",
+        "S4A4-5"
+      ]
+    },
+    {
+      "id": "S4B1",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "B",
+      "poradi": 1,
+      "x": 15.3,
+      "z": 6.2,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "bílá",
+      "qr": [
+        "S4B1-1",
+        "S4B1-2",
+        "S4B1-3",
+        "S4B1-4",
+        "S4B1-5"
+      ]
+    },
+    {
+      "id": "S4B2",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "B",
+      "poradi": 2,
+      "x": 15.3,
+      "z": 7.4,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "bílá",
+      "qr": [
+        "S4B2-1",
+        "S4B2-2",
+        "S4B2-3",
+        "S4B2-4",
+        "S4B2-5"
+      ]
+    },
+    {
+      "id": "S4B3",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "B",
+      "poradi": 3,
+      "x": 15.3,
+      "z": 8.6,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "bílá",
+      "qr": [
+        "S4B3-1",
+        "S4B3-2",
+        "S4B3-3",
+        "S4B3-4",
+        "S4B3-5"
+      ]
+    },
+    {
+      "id": "S4B4",
+      "typ": "regál ve straně bloku",
+      "blok": "S4",
+      "strana": "B",
+      "poradi": 4,
+      "x": 15.3,
+      "z": 9.8,
+      "osa": "z",
+      "delka": 1.2,
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "bílá",
+      "qr": [
+        "S4B4-1",
+        "S4B4-2",
+        "S4B4-3",
+        "S4B4-4",
+        "S4B4-5"
+      ]
+    },
+    {
+      "id": "S4C",
+      "typ": "čelní regál bloku (uzavírá blok)",
+      "blok": "S4",
+      "strana": null,
+      "x": 14.8,
+      "z": 5.7,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "bílá",
+      "delka": 1,
+      "qr": [
+        "S4C-1",
+        "S4C-2",
+        "S4C-3",
+        "S4C-4",
+        "S4C-5"
+      ]
+    },
+    {
+      "id": "K1",
+      "typ": "spojovací regál",
+      "blok": null,
+      "strana": null,
+      "x": 9.2,
+      "z": 10.5,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "černá",
+      "delka": 1.2,
+      "qr": [
+        "K1-1",
+        "K1-2",
+        "K1-3",
+        "K1-4",
+        "K1-5"
+      ]
+    },
+    {
+      "id": "K2",
+      "typ": "spojovací regál",
+      "blok": null,
+      "strana": null,
+      "x": 11.4,
+      "z": 10.5,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 5,
+      "barva": "šedá pozinkovaná",
+      "delka": 1.2,
+      "qr": [
+        "K2-1",
+        "K2-2",
+        "K2-3",
+        "K2-4",
+        "K2-5"
+      ]
+    },
+    {
+      "id": "K3",
+      "typ": "spojovací regál",
+      "blok": null,
+      "strana": null,
+      "x": 13.6,
+      "z": 10.5,
+      "osa": "x",
+      "hloubka": 0.5,
+      "polic": 3,
+      "barva": "bílá",
+      "delka": 1.2,
+      "qr": [
+        "K3-1",
+        "K3-2",
+        "K3-3"
+      ]
+    },
+    {
+      "id": "E1",
+      "typ": "regál kolmo ke zdi",
+      "blok": null,
+      "strana": null,
+      "x": 19.4,
+      "z": 0,
+      "osa": "z",
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "delka": 1.8,
+      "qr": [
+        "E1-1",
+        "E1-2",
+        "E1-3",
+        "E1-4"
+      ]
+    },
+    {
+      "id": "E2",
+      "typ": "regál kolmo ke zdi",
+      "blok": null,
+      "strana": null,
+      "x": 21.4,
+      "z": 0,
+      "osa": "z",
+      "hloubka": 0.5,
+      "polic": 4,
+      "barva": "černá",
+      "delka": 1.8,
+      "qr": [
+        "E2-1",
+        "E2-2",
+        "E2-3",
+        "E2-4"
+      ]
+    }
+  ],
+  "zony_palet_na_zemi": [
+    {
+      "nazev": "Před oknem mezi A1 a B1",
+      "x": 0.1,
+      "z": 1.3,
+      "sirka_x": 1.2,
+      "hloubka_z": 1.2,
+      "qr": false
+    },
+    {
+      "nazev": "Mezi E1 a E2",
+      "x": 20,
+      "z": 0.2,
+      "sirka_x": 1.3,
+      "hloubka_z": 1.3,
+      "qr": false
+    },
+    {
+      "nazev": "Střed haly",
+      "x": 3.5,
+      "z": 1.9,
+      "sirka_x": 9.5,
+      "hloubka_z": 2.7,
+      "qr": false
+    },
+    {
+      "nazev": "Ulička B–C",
+      "x": 1.15,
+      "z": 5.6,
+      "sirka_x": 2.4,
+      "hloubka_z": 5.2,
+      "qr": false
+    },
+    {
+      "nazev": "Ulička D–S1",
+      "x": 5.65,
+      "z": 6.4,
+      "sirka_x": 2.45,
+      "hloubka_z": 3.5,
+      "qr": false
+    }
+  ],
+  "kody_lokaci": {
+    "pravidlo": "Jedno QR na každý regál a každé patro/polici. Palety vedle sebe na jednom patře sdílí jedno QR.",
+    "paletove": "SEKCE-PATRO, patro 1 = podlaha (u D1 spodní nosník). Např. A3-2. Horní odkladiště A5–A7 bez QR.",
+    "male_regaly": "REGÁL-POLICE, police 1 = dole. Regál = BLOK + STRANA + POŘADÍ (S1A1, S1A2, S1B1, S1B2), čelo bloku = BLOK + C (S1C). Pořadí 1 = u čela (střed haly), poslední = u stěny s okny. Strana A bloku S1 míří k regálům D, strana B k S2A.",
+    "ostatni": "K1–K3 a E1, E2: REGÁL-POLICE (K1-3, E2-1).",
+    "zony_na_zemi": "Bez QR, vybírají se na mapě."
+  }
+}
