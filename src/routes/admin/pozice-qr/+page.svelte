@@ -1,13 +1,39 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	let { data } = $props();
 	const groups = $derived([...new Set(data.labels.map((l) => l.group))]);
 	let picked = $state<Record<string, boolean>>({});
 	const isOn = (g: string) => picked[g] !== false;
-	const shown = $derived(data.labels.filter((l) => isOn(l.group)));
+	// 'roll' = label printer (TJ45), one 60 × 60 mm label per page; 'a4' = office printer, 3 columns
+	let fmt = $state<'roll' | 'a4'>('roll');
+	let only = $state('');
+	const shown = $derived(
+		data.labels.filter((l) => isOn(l.group) && (!only.trim() || l.code.startsWith(only.trim().toUpperCase())))
+	);
 	const groupName = (g: string) => (g.length === 1 && /[ABCD]/.test(g) ? `Paletové ${g}` : g === 'K' ? 'Spojovací K' : g === 'E' ? 'Regály E' : `Blok ${g}`);
+
+	onMount(() => {
+		try {
+			const f = localStorage.getItem('qrFmt');
+			if (f === 'a4' || f === 'roll') fmt = f;
+		} catch {}
+	});
+	function setFmt(f: 'roll' | 'a4') {
+		fmt = f;
+		try {
+			localStorage.setItem('qrFmt', f);
+		} catch {}
+	}
+	// the page size must be set globally, @page can't depend on a class
+	const pageCss = $derived(
+		fmt === 'roll' ? '<style>@page { size: 60mm 60mm; margin: 0; }</style>' : '<style>@page { size: A4; margin: 8mm; }</style>'
+	);
 </script>
 
-<svelte:head><title>QR štítky pozic</title></svelte:head>
+<svelte:head>
+	<title>QR štítky pozic</title>
+	{@html pageCss}
+</svelte:head>
 
 <div class="no-print flex flex-col gap-2 p-4">
 	<div class="flex items-center gap-2">
@@ -15,9 +41,28 @@
 		<h1 class="flex-1 text-xl font-black">QR štítky pozic ve skladu</h1>
 		<button class="rounded-lg bg-emerald-600 px-4 py-2 font-black text-white" onclick={() => window.print()}>🖨 Tisknout ({shown.length})</button>
 	</div>
-	<p class="text-sm text-gray-400">
-		Jeden štítek = jeden regál a jedno patro / police. A4, 3 sloupce. V QR je jen kód pozice – čtečka po naskenování ukáže místo na mapě.
-	</p>
+
+	<div class="flex flex-wrap items-center gap-1.5">
+		<span class="text-sm font-bold text-gray-400">Formát:</span>
+		<button
+			class="rounded-lg px-3 py-1.5 text-sm font-black {fmt === 'roll' ? 'bg-sky-500 text-black' : 'bg-gray-800 text-gray-300'}"
+			onclick={() => setFmt('roll')}>Štítky 6 × 6 cm (TJ45)</button
+		>
+		<button class="rounded-lg px-3 py-1.5 text-sm font-black {fmt === 'a4' ? 'bg-sky-500 text-black' : 'bg-gray-800 text-gray-300'}" onclick={() => setFmt('a4')}
+			>A4, 3 sloupce</button
+		>
+		<input class="ml-2 w-44 rounded-lg bg-gray-800 px-2.5 py-1.5 text-sm" placeholder="Jen kódy začínající… (S1)" bind:value={only} />
+	</div>
+
+	{#if fmt === 'roll'}
+		<p class="text-sm text-amber-300">
+			V okně tisku zkontroluj: tiskárna TJ45, <b>Okraje: Žádné</b>, <b>Měřítko: Výchozí / 100 %</b>. Každý štítek je jedna stránka 60 × 60 mm.
+			Pro zkoušku napiš do pole třeba <b>A1-1</b> a vytiskni jen jeden.
+		</p>
+	{:else}
+		<p class="text-sm text-gray-400">A4 na kancelářskou tiskárnu, 3 sloupce, pak vystřihnout.</p>
+	{/if}
+
 	<div class="flex flex-wrap gap-1.5">
 		{#each groups as g (g)}
 			<label class="flex items-center gap-1.5 rounded-lg bg-gray-800 px-2.5 py-1.5 text-sm font-bold">
@@ -27,7 +72,7 @@
 	</div>
 </div>
 
-<div class="sheet">
+<div class="sheet {fmt}">
 	{#each shown as l (l.code)}
 		<div class="lbl">
 			<div class="qr">{@html l.svg}</div>
@@ -39,51 +84,92 @@
 
 <style>
 	.sheet {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 4mm;
-		padding: 4mm;
 		background: white;
 		color: black;
+		font-family: system-ui, sans-serif;
 	}
 	.lbl {
-		border: 0.3mm dashed #999;
-		padding: 4mm 3mm;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		text-align: center;
 		break-inside: avoid;
-		font-family: system-ui, sans-serif;
-	}
-	.qr {
-		width: 38mm;
-		height: 38mm;
 	}
 	.qr :global(svg) {
 		width: 100%;
 		height: 100%;
+		display: block;
 	}
 	.code {
-		font-size: 22pt;
 		font-weight: 900;
 		letter-spacing: 0.02em;
-		margin-top: 2mm;
 		line-height: 1;
 	}
 	.desc {
-		font-size: 7.5pt;
-		color: #333;
-		margin-top: 1.5mm;
-		line-height: 1.25;
+		color: #222;
+		line-height: 1.2;
 	}
+
+	/* A4 */
+	.a4 {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 4mm;
+		padding: 4mm;
+	}
+	.a4 .lbl {
+		border: 0.3mm dashed #999;
+		padding: 4mm 3mm;
+	}
+	.a4 .qr {
+		width: 38mm;
+		height: 38mm;
+	}
+	.a4 .code {
+		font-size: 22pt;
+		margin-top: 2mm;
+	}
+	.a4 .desc {
+		font-size: 7.5pt;
+		margin-top: 1.5mm;
+	}
+
+	/* label roll: exactly one 60 × 60 mm label per page */
+	.roll {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4mm;
+		padding: 4mm;
+	}
+	.roll .lbl {
+		width: 60mm;
+		height: 60mm;
+		box-sizing: border-box;
+		padding: 3mm 2.5mm 2mm;
+		justify-content: flex-start;
+		overflow: hidden;
+		outline: 0.3mm dashed #999;
+	}
+	.roll .qr {
+		width: 37mm;
+		height: 37mm;
+	}
+	.roll .code {
+		font-size: 19pt;
+		margin-top: 2mm;
+	}
+	.roll .desc {
+		font-size: 6.5pt;
+		margin-top: 1.2mm;
+	}
+
 	@media print {
-		@page {
-			size: A4;
-			margin: 8mm;
-		}
 		:global(body) {
 			background: white !important;
+			margin: 0 !important;
+		}
+		:global(:root) {
+			padding: 0 !important;
 		}
 		.no-print {
 			display: none;
@@ -92,8 +178,21 @@
 		:global(a[href='/sync']) {
 			display: none !important;
 		}
-		.sheet {
+		.a4 {
 			padding: 0;
+		}
+		.roll {
+			display: block;
+			padding: 0;
+		}
+		.roll .lbl {
+			outline: none;
+			break-after: page;
+			page-break-after: always;
+		}
+		.roll .lbl:last-child {
+			break-after: auto;
+			page-break-after: auto;
 		}
 	}
 </style>
