@@ -1,8 +1,9 @@
 <script lang="ts">
 	/**
-	 * Warehouse map. Scan a position QR (or tap the map) -> it lights up, its products are listed,
-	 * then every scanned product is put there (a box EAN puts a box, a single EAN single packages).
-	 * Scanning a product with no position chosen shows where it is.
+	 * Warehouse map. Scan a position QR (or tap the map) -> it lights up and its products are listed.
+	 * "Nahrávat produkty sem" = loading mode: every scanned product is put on that position
+	 * (box EAN = box, single EAN = single packages); already there -> green notice; somewhere else ->
+	 * asks whether to move it. Outside loading mode a scanned product shows where it is.
 	 */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -24,6 +25,10 @@
 	let legend = $state(false);
 	let armed = $state<number | null>(null);
 	let detail = $state<{ product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice' } | null>(null);
+	let loadMode = $state(false);
+	// the scanned product already has a position somewhere else
+	let conflict = $state<{ barcode: string; product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice'; pack: number; elsewhere: any[] } | null>(null);
+	const unitText = (u: string) => (u === 'krabice' ? '📦 krabice' : '🧴 kusy');
 
 	const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
 	const usedBrands = $derived([...new Set(items.map((i) => i.brand))].map((k) => brands[k]).filter(Boolean));
@@ -65,6 +70,62 @@
 		}
 	}
 
+	/** loading mode: put the scanned product on the active position */
+	async function loadProduct(barcode: string) {
+		if (!active || busy) return;
+		busy = true;
+		try {
+			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(barcode)}`)).json();
+			if (!r.found) {
+				buzz();
+				notice = `Neznámý EAN ${barcode} – nejdřív ho nauč v Info & EANy`;
+				return;
+			}
+			const pack = r.barcode?.multiplier ?? 1;
+			const unit: 'kus' | 'krabice' = pack > 1 ? 'krabice' : 'kus';
+			const pl: any[] = (await (await fetch(`/api/locations/product/${r.product.id}`)).json()).items;
+			if (pl.some((p) => p.location === active && p.unit === unit)) {
+				ok();
+				notice = `✔ ${r.product.name} už tu je (${unitText(unit)})`;
+				return;
+			}
+			const elsewhere = pl.filter((p) => p.location !== active);
+			if (elsewhere.length) {
+				conflict = { barcode, product: r.product, unit, pack, elsewhere };
+				return;
+			}
+		} finally {
+			busy = false;
+		}
+		await place(barcode);
+	}
+
+	async function moveHere() {
+		const c = conflict;
+		if (!c || !active) return;
+		conflict = null;
+		const same = c.elsewhere.find((p) => p.unit === c.unit);
+		if (!same) return place(c.barcode);
+		const r = await (
+			await fetch(`/api/locations/item/${same.id}`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ location: active })
+			})
+		).json();
+		if (!r.ok) return error(r.message);
+		ok();
+		await select(active);
+		notice = `↔ ${c.product.name}: ${same.location} → ${active}`;
+		loadMap();
+	}
+
+	function goToPlace(code: string) {
+		conflict = null;
+		loadMode = false;
+		select(code);
+	}
+
 	async function showProduct(barcode: string) {
 		const r = await (await fetch(`/api/barcodes/${encodeURIComponent(barcode)}`)).json();
 		if (!r.found) {
@@ -92,18 +153,20 @@
 	}
 
 	useBarcodeScanner({
-		enabled: () => !detail,
+		enabled: () => !detail && !conflict,
 		onScan: (raw) => {
 			const code = parseLocation(raw);
 			if (code) {
 				ok();
 				select(code);
-			} else if (active) place(raw);
+				if (loadMode) notice = `📥 Teď nahráváš do ${code}`;
+			} else if (active && loadMode) loadProduct(raw);
 			else showProduct(raw);
 		},
 		onKey: (k) => {
 			if (k === '0') {
-				if (active) {
+				if (loadMode) loadMode = false;
+				else if (active) {
 					active = null;
 					here = [];
 				} else goto('/');
@@ -150,7 +213,17 @@
 					<span class="min-w-0 flex-1 truncate text-xs text-gray-300">{getLocation(active)?.label}</span>
 					<button type="button" class="rounded bg-black/40 px-2 py-0.5 text-xs font-black" onclick={() => ((active = null), (here = []))}>✕</button>
 				</div>
-				<div class="mt-0.5 text-xs font-bold text-emerald-200">Pípni produkt → uloží se sem (EAN krabice = krabice)</div>
+				{#if loadMode}
+					<div class="mt-1 flex items-center gap-2 rounded-lg bg-emerald-600 px-2 py-1.5">
+						<span class="flex-1 text-sm font-black text-white">📥 Nahrávám sem – pípej všechno, co tu leží (EAN krabice = krabice)</span>
+						<button type="button" class="rounded bg-black/30 px-2.5 py-1 text-xs font-black text-white" onclick={() => (loadMode = false)}>Hotovo</button>
+					</div>
+				{:else}
+					<button type="button" class="mt-1.5 w-full rounded-lg bg-emerald-600 py-2 text-sm font-black text-white" onclick={() => ((loadMode = true), (notice = ''))}
+						>📥 Nahrávat produkty sem</button
+					>
+					<div class="mt-0.5 text-center text-[11px] text-emerald-200/80">Bez nahrávání pípnutý produkt jen ukáže, kde leží.</div>
+				{/if}
 			</div>
 			{#each here as it (it.id)}
 				<div class="flex items-center gap-1.5 rounded-xl bg-gray-900 p-1.5">
@@ -181,6 +254,40 @@
 		{/if}
 	</div>
 </div>
+
+{#if conflict}
+	<div class="fixed inset-0 z-40 flex flex-col justify-end bg-black/80 p-2">
+		<div class="flex flex-col gap-2 rounded-xl border border-amber-500/60 bg-gray-900 p-3">
+			<div class="text-base font-black text-amber-300">Tento produkt už je jinde</div>
+			<div class="text-sm font-bold">{conflict.product.name}</div>
+			<div class="flex flex-col gap-1">
+				{#each conflict.elsewhere as p (p.id)}
+					<button type="button" class="flex items-center gap-2 rounded-lg bg-black/40 px-2.5 py-2 text-left" onclick={() => goToPlace(p.location)}>
+						<span class="font-mono text-lg font-black text-teal-300">📍 {p.location}</span>
+						<span class="flex-1 text-xs text-gray-300">{unitText(p.unit)}</span>
+						<span class="text-xs font-black text-sky-300">ukázat →</span>
+					</button>
+				{/each}
+			</div>
+			<div class="text-sm text-gray-300">Chceš změnit pozici na <b class="font-mono text-emerald-300">{active}</b>?</div>
+			<button type="button" class="rounded-lg bg-emerald-600 py-2.5 text-base font-black text-white" onclick={moveHere}>
+				↔ {conflict.elsewhere.some((p) => p.unit === conflict?.unit) ? `Přesunout sem (${unitText(conflict.unit)})` : `Přidat sem (${unitText(conflict.unit)})`}
+			</button>
+			{#if conflict.elsewhere.some((p) => p.unit === conflict?.unit)}
+				<button
+					type="button"
+					class="rounded-lg bg-gray-800 py-2 text-sm font-black"
+					onclick={() => {
+						const b = conflict?.barcode;
+						conflict = null;
+						if (b) place(b);
+					}}>+ Nechat i tam a přidat sem</button
+				>
+			{/if}
+			<button type="button" class="rounded-lg bg-gray-800 py-2 text-sm font-black text-gray-400" onclick={() => (conflict = null)}>Zrušit</button>
+		</div>
+	</div>
+{/if}
 
 {#if detail}
 	{#key detail.product.id}

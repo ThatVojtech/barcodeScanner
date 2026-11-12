@@ -12,6 +12,8 @@ const C = {
 	gold: 0xc9a43a,
 	yellow: 0xf5c400,
 	orange: 0xf07c1e,
+	extrifit: 0xea301e,
+	crimson: 0x9e0f1c,
 	white: 0xf2f2ee,
 	red: 0xd42a2a,
 	navy: 0x1f3d8a,
@@ -38,10 +40,10 @@ const RULES: Rule[] = [
 	{ key: 'arctic', name: 'Arctic+', re: /^arctic/i, codes: ['ACW'], body: C.cyan, top: C.white },
 	{ key: 'kevin', name: 'Kevin Levrone', re: /kevin levrone/i, codes: ['KL', 'KLT'], body: C.black, top: C.gold },
 	{ key: 'fa', name: 'Fitness Authority', re: /^(fa |fitness authority)/i, codes: ['FA', 'FAA', 'FAI'], body: C.yellow },
-	{ key: 'extrifit', name: 'Extrifit', re: /^extrifit/i, codes: ['EX'], body: C.orange },
+	{ key: 'extrifit', name: 'Extrifit', re: /^extrifit/i, codes: ['EX'], body: C.extrifit },
 	{ key: 'fitboom', name: 'FitBoom', re: /^fitboom/i, codes: ['FB', 'FBC', 'FBLY'], body: C.black },
 	{ key: 'accurate', name: 'Accurate+', re: /^accurate/i, codes: ['ACC', 'ACCB', 'ACCS', 'ACCW'], body: C.white },
-	{ key: 'badass', name: 'BAD ASS', re: /^bad ass/i, codes: ['BA'], body: C.red },
+	{ key: 'badass', name: 'BAD ASS', re: /^bad ass/i, codes: ['BA'], body: C.crimson, top: C.black },
 	{ key: 'ostrovit', name: 'OstroVit', re: /^ostrovit/i, codes: ['OV'], body: C.white, top: C.black },
 	{ key: 'amix', name: 'Amix', re: /^amix/i, codes: ['AM', 'AMX'], body: C.navy },
 	{ key: 'biotech', name: 'BiotechUSA', re: /^biotech/i, codes: ['B'], body: C.white, top: C.red },
@@ -65,7 +67,7 @@ const RULES: Rule[] = [
 	{ key: 'lionlab', name: 'Lionlab', re: /^lionlab/i, body: C.pink, top: C.black },
 	{ key: 'ladylab', name: 'Ladylab', re: /^ladylab/i, codes: ['LL'], body: C.rose },
 	{ key: 'chiefs', name: 'Chiefs', re: /^chiefs/i, codes: ['CHW'], body: C.teal, top: C.white },
-	{ key: 'usn', name: 'USN', re: /^usn/i, codes: ['USN'], body: C.red, top: C.black },
+	{ key: 'usn', name: 'USN', re: /^usn/i, codes: ['USN'], body: C.dark, top: C.red },
 	{ key: 'vemoherb', name: 'Vemoherb', re: /^vemoherb/i, codes: ['VE'], body: C.green, top: C.white }
 ];
 

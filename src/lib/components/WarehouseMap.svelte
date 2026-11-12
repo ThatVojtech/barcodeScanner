@@ -38,6 +38,8 @@
 		setGoods: (items: Item[], brands: Record<string, BrandColor>) => void;
 		setHighlight: (codes: string[]) => void;
 		overview: (top?: boolean) => void;
+		zoom: (factor: number) => void;
+		home: () => void;
 	} | null = null;
 
 	onMount(() => {
@@ -97,21 +99,23 @@
 		const mat = (c: number, o?: object) => {
 			const k = c + '|' + (o ? JSON.stringify(o) : '');
 			let m = mats.get(k);
-			if (!m) mats.set(k, (m = new THREE.MeshLambertMaterial({ color: c, ...(o || {}) })));
+			if (!m) mats.set(k, (m = new THREE.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.28, ...(o || {}) })));
 			return m;
 		};
-		const faded = new Map<any, any>();
-		const fadeOf = (m: any) => {
-			let f = faded.get(m);
+		const faded = new Map<string, any>();
+		const fadeOf = (m: any, goods: boolean) => {
+			const k = m.uuid + (goods ? 'g' : 's');
+			let f = faded.get(k);
 			if (!f) {
 				f = m.clone();
 				f.transparent = true;
-				f.opacity = Math.min(m.opacity ?? 1, 0.1);
+				f.opacity = Math.min(m.opacity ?? 1, goods ? 0.07 : 0.16);
 				f.depthWrite = false;
-				faded.set(m, f);
+				faded.set(k, f);
 			}
 			return f;
 		};
+		const OUTLINE = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55 });
 		function box(p: any, cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, c: number, o?: object) {
 			const m = new THREE.Mesh(BOX, mat(c, o));
 			m.scale.set(sx, sy, sz);
@@ -185,9 +189,19 @@
 		for (const rack of RACKS) {
 			const g = new THREE.Group();
 			const goods = new THREE.Group();
+			goods.userData.isGoods = true;
 			g.add(goods);
 			const L = rack.length,
 				D = rack.depth;
+			// outline shown while the rack is faded, so you can still count the racks
+			if (rack.type !== 'zone') {
+				const ol = new THREE.LineSegments(new THREE.EdgesGeometry(BOX), OUTLINE);
+				ol.scale.set(L, rack.height, D);
+				ol.position.set(L / 2, rack.height / 2, D / 2);
+				ol.visible = false;
+				ol.userData.outline = true;
+				g.add(ol);
+			}
 			if (rack.type === 'pallet') {
 				for (const x of [0, L]) {
 					for (const z of [0.04, D - 0.04]) box(g, x, rack.height / 2, z, 0.08, rack.height, 0.08, BLUE);
@@ -269,31 +283,37 @@
 		}
 
 		function drawLoose(goods: any, rack: Rack, lv: Level, its: Item[], brs: Record<string, BrandColor>) {
-			const L = rack.length,
+			const L = rack.length - 0.06,
 				D = rack.depth;
-			const seg = (L - 0.06) / its.length;
-			const room = Math.max(0.12, lv.h - 0.04);
+			const room = Math.max(0.1, lv.h - 0.05);
+			const n = its.length;
+			// one thing per product; when they don't fit in a row, go two (three on deep pallet beams) rows deep
+			const maxRows = D > 0.8 ? 3 : 2;
+			let rows = 1;
+			while (rows < maxRows && L / Math.ceil(n / rows) < 0.13) rows++;
+			const perRow = Math.ceil(n / rows);
+			const cell = Math.min(0.42, L / perRow);
+			const x0 = 0.03 + (L - perRow * cell) / 2;
+			const rowD = Math.min(0.36, (D - 0.08) / rows);
+			const front = rack.front === 'far';
 			its.forEach((it, i) => {
 				const c = colorOf(brs, it.brand);
-				const x0 = 0.03 + i * seg;
+				const col = i % perRow,
+					row = Math.floor(i / perRow);
+				const cx = x0 + (col + 0.5) * cell;
+				const off = 0.05 + (row + 0.5) * rowD;
+				const cz = front ? D - off : off;
 				if (it.unit === 'krabice') {
-					const w = Math.min(0.5, seg - 0.03),
-						hh = Math.min(0.32, room),
-						d = Math.min(0.42, D - 0.08);
-					const cx = x0 + seg / 2;
-					box(goods, cx, lv.y + 0.013 + hh / 2, D / 2, w, hh, d, c.body);
-					box(goods, cx, lv.y + 0.013 + hh - 0.02, D / 2, w + 0.005, 0.04, d + 0.005, c.top === c.body ? 0xd9c49a : c.top);
+					const w = Math.max(0.05, Math.min(0.34, cell - 0.03));
+					const d = Math.max(0.05, rowD - 0.03);
+					const hh = Math.min(room, 0.1 + w * 0.6);
+					box(goods, cx, lv.y + 0.013 + hh / 2, cz, w, hh, d, c.body);
+					box(goods, cx, lv.y + 0.013 + hh - 0.015, cz, w + 0.004, 0.03, d + 0.004, c.top === c.body ? 0xd9c49a : c.top);
 				} else {
-					const r = Math.min(0.065, seg / 2 - 0.01);
-					if (r < 0.02) return;
-					const n = Math.max(1, Math.min(4, Math.floor(seg / (2 * r + 0.02))));
-					const hh = Math.min(0.22, room - 0.03);
-					for (let k = 0; k < n; k++) {
-						const cx = x0 + (k + 0.5) * (seg / n);
-						const cz = rack.front === 'far' ? D - 0.12 : 0.12;
-						cyl(goods, cx, lv.y + 0.013 + hh / 2, cz, r, hh, c.body);
-						cyl(goods, cx, lv.y + 0.013 + hh + 0.015, cz, r * 1.04, 0.03, c.top === c.body ? (c.body === 0xf2f2ee ? 0xdcdcd8 : 0x222222) : c.top);
-					}
+					const r = Math.max(0.02, Math.min(0.075, cell / 2 - 0.012, rowD / 2 - 0.01));
+					const hh = Math.min(room - 0.03, 0.06 + r * 2.4);
+					cyl(goods, cx, lv.y + 0.013 + hh / 2, cz, r, hh, c.body);
+					cyl(goods, cx, lv.y + 0.013 + hh + 0.012, cz, r * 1.04, Math.max(0.015, r * 0.35), c.top === c.body ? (c.body === 0xf2f2ee ? 0xdcdcd8 : 0x222222) : c.top);
 				}
 			});
 		}
@@ -326,8 +346,9 @@
 			for (const { id, g } of groups) {
 				const fade = racks.size > 0 && !racks.has(id);
 				g.traverse((o: any) => {
-					if (o.isMesh && o.userData.base) o.material = fade ? fadeOf(o.userData.base) : o.userData.base;
-					else if (o.isSprite) o.material.opacity = fade ? 0.12 : 1;
+					if (o.userData.outline) o.visible = fade;
+					else if (o.isMesh && o.userData.base) o.material = fade ? fadeOf(o.userData.base, Boolean(o.parent?.userData.isGoods)) : o.userData.base;
+					else if (o.isSprite) o.material.opacity = fade ? 0.45 : 1;
 				});
 			}
 		}
@@ -357,15 +378,18 @@
 
 		// ---------- camera
 		let anim = 0;
-		function flyTo(pos: any, target: any) {
+		function flyTo(pos: any, target: any, ms = 1100) {
 			cancelAnimationFrame(anim);
 			const p0 = camera.position.clone(),
 				t0 = controls.target.clone();
+			// rise while flying, so you see where in the hall it goes
+			const lift = Math.min(10, t0.distanceTo(target) * 0.45);
 			const start = performance.now();
 			const step = (now: number) => {
-				const k = Math.min(1, (now - start) / 550);
-				const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+				const k = Math.min(1, (now - start) / ms);
+				const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
 				camera.position.lerpVectors(p0, pos, e);
+				camera.position.y += Math.sin(Math.PI * e) * lift;
 				controls.target.lerpVectors(t0, target, e);
 				controls.update();
 				renderer.render(scene, camera);
@@ -384,13 +408,24 @@
 			for (const p of pts) spread = Math.max(spread, p.v.distanceTo(target));
 			const { rack } = pts[0];
 			if (rack.type === 'zone' || pts.length > 1) {
-				const d = 7 + spread * 1.6;
+				const d = 9 + spread * 1.6;
 				flyTo(new THREE.Vector3(target.x + d * 0.35, d, target.z + d * 0.75), target);
 				return;
 			}
+			// from the aisle, a bit to the side and above, far enough to see the neighbours
 			const f = frontDir(rack);
-			const d = rack.type === 'pallet' ? 5.2 : 3.0;
-			flyTo(new THREE.Vector3(target.x + f.x * d + f.z * 0.9, target.y + d * 0.55, target.z + f.z * d - f.x * 0.9), target);
+			const d = rack.type === 'pallet' ? 8.5 : 6.0;
+			flyTo(new THREE.Vector3(target.x + f.x * d + f.z * 2.2, target.y + d * 0.75, target.z + f.z * d - f.x * 2.2), target);
+		}
+		function zoom(factor: number) {
+			const t = controls.target;
+			const v = camera.position.clone().sub(t).multiplyScalar(factor);
+			const len = Math.min(controls.maxDistance, Math.max(controls.minDistance, v.length()));
+			flyTo(t.clone().add(v.setLength(len)), t.clone(), 350);
+		}
+		function home() {
+			if (hl.length) focus(hl);
+			else overview(topView);
 		}
 		function overview(top = false) {
 			const aspect = Math.max(0.3, camera.aspect);
@@ -456,9 +491,21 @@
 		el.addEventListener('pointerdown', onDown);
 		el.addEventListener('pointerup', onUp);
 
-		api = { setGoods, setHighlight, overview };
+		api = { setGoods, setHighlight, overview, zoom, home };
 		setGoods(items, brands);
-		setHighlight(highlight);
+		overview(topView);
+		cancelAnimationFrame(anim);
+		{
+			const aspect = Math.max(0.3, camera.aspect);
+			const tan = Math.tan((camera.fov * Math.PI) / 360);
+			const portrait = aspect < 0.9;
+			const d = portrait ? Math.max((HALL.w / 2 + 1) / tan, (HALL.d / 2 + 1) / (tan * aspect)) : Math.max((HALL.d / 2 + 1) / tan, (HALL.w / 2 + 1) / (tan * aspect));
+			camera.position.copy(portrait ? new THREE.Vector3(CENTER.x + d * 0.5, d * 0.85, CENTER.z) : new THREE.Vector3(CENTER.x, d * 0.75, CENTER.z + d * 0.62));
+			controls.target.copy(CENTER);
+			controls.update();
+			render();
+		}
+		// the highlight $effect runs right after this and flies from the overview to the position
 
 		return () => {
 			api = null;
@@ -493,6 +540,11 @@
 			<button type="button" class="rounded-full bg-gray-800/90 px-2.5 py-1 text-[11px] font-black text-gray-100" onclick={() => api?.overview(topView)}
 				>⤢ Celý sklad</button
 			>
+		</div>
+		<div class="absolute right-1.5 bottom-1.5 flex flex-col gap-1">
+			<button type="button" class="h-10 w-10 rounded-full bg-gray-800/90 text-xl font-black text-gray-100" onclick={() => api?.zoom(0.65)} aria-label="Přiblížit">+</button>
+			<button type="button" class="h-10 w-10 rounded-full bg-gray-800/90 text-xl font-black text-gray-100" onclick={() => api?.zoom(1.5)} aria-label="Oddálit">−</button>
+			<button type="button" class="h-10 w-10 rounded-full bg-gray-800/90 text-base font-black text-gray-100" onclick={() => api?.home()} aria-label="Výchozí pohled">◎</button>
 		</div>
 	{/if}
 </div>
