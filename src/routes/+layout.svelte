@@ -5,6 +5,8 @@
 	import { ui, unlockAudio } from '$lib/feedback.svelte';
 	import PinLock from '$lib/components/PinLock.svelte';
 	import GymMember from '$lib/components/GymMember.svelte';
+	import ProductLocations from '$lib/components/ProductLocations.svelte';
+	import { ask, closeAsk } from '$lib/askLocation.svelte';
 	let { children } = $props();
 
 	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
@@ -128,6 +130,18 @@
 {#if gymCard && !locked}
 	{#key gymCard}
 		<GymMember hex={gymCard} onclose={() => (gymCard = null)} />
+	{/key}
+{/if}
+
+{#if ask.value && !locked}
+	{#key ask.value.product.id}
+		<ProductLocations
+			product={ask.value.product}
+			unit={ask.value.unit}
+			mode="ask"
+			onclose={closeAsk}
+			onchange={(p) => ask.value?.onchange?.(p.map((x) => ({ location: x.location, unit: x.unit })))}
+		/>
 	{/key}
 {/if}
 

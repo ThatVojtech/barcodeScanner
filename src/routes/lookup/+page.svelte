@@ -10,6 +10,7 @@
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
 	import { goto } from '$app/navigation';
 	import { getLocation, parseLocation } from '$lib/warehouse/layout';
+	import { askIfNoLocation } from '$lib/askLocation.svelte';
 
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	let info = $state<any>(null);
@@ -120,7 +121,10 @@
 				info = r;
 				ok();
 				if (r.product?.code) checkLive(r.product.code);
-				if (r.product?.id) loadPlaces(r.product.id);
+				if (r.product?.id) {
+					loadPlaces(r.product.id);
+					askIfNoLocation(r.product, r.barcode?.multiplier ?? 1, { onchange: (p) => info?.product?.id === r.product.id && (places = p) });
+				}
 				priceLoading = true;
 				fetch(`/api/pos/price?code=${encodeURIComponent(r.product.code || code)}`)
 					.then((res) => res.json())

@@ -2,6 +2,8 @@
 	import { enhance } from '$app/forms';
 	let { data, form } = $props();
 
+
+
 	let editId = $state<number | null>(null);
 	const label = (a: string) => data.actionLabels[a] ?? a;
 
@@ -177,6 +179,18 @@
 			<a href="/admin/pozice-qr" class="rounded-lg bg-teal-700 px-3 py-2 text-sm font-black text-white">🖨 Vytisknout QR štítky pozic</a>
 			<a href="/pozice" class="rounded-lg bg-gray-800 px-3 py-2 text-sm font-black">📍 Mapa skladu</a>
 		</div>
+		<form method="POST" action="?/askLocation" use:enhance class="flex items-center gap-2 rounded-lg bg-gray-800 px-3 py-2">
+			<span class="flex-1">
+				<span class="font-black">Vyžadovat pozici po naskenování: {data.askLocation ? 'ZAPNUTO' : 'vypnuto'}</span>
+				<span class="block text-xs text-gray-400">
+					Když se ve vychystávání, v Info nebo v příjemce pípne produkt bez pozice, vyskočí „Kde je zboží?“. Jde přeskočit
+					(stejný produkt se pak 20 s neptá). Pokladna se neptá.
+				</span>
+			</span>
+			<button class="rounded-lg px-3 py-1.5 text-sm font-black {data.askLocation ? 'bg-gray-700' : 'bg-teal-700 text-white'}"
+				>{data.askLocation ? 'Vypnout' : 'Zapnout'}</button
+			>
+		</form>
 	</section>
 
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">

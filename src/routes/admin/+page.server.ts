@@ -22,6 +22,7 @@ import {
 import { logActivity } from '$lib/server/auth';
 import { devices } from '$lib/server/db/schema';
 import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
+import { askOnScan, setAskOnScan } from '$lib/server/locations';
 
 export const load = async ({ url }) => {
 	const davUrl = `${url.origin}/dav/`;
@@ -73,7 +74,8 @@ export const load = async ({ url }) => {
 		logs: logs.map((l) => ({ ...l, time: pragueTime(l.createdAt) })),
 		summary,
 		filter: { op: f.op, action: f.action, from: f.from, to: f.to },
-		actionLabels: ACTION_LABELS
+		actionLabels: ACTION_LABELS,
+		askLocation: await askOnScan()
 	};
 };
 
@@ -157,6 +159,11 @@ export const actions = {
 		if (!d) return fail(404, { error: 'Zařízení nenalezeno' });
 		await db.update(devices).set({ blocked: !d.blocked }).where(eq(devices.id, id));
 		return { success: d.blocked ? `${d.name} odblokováno` : `${d.name} zablokováno` };
+	},
+	askLocation: async () => {
+		const on = !(await askOnScan());
+		await setAskOnScan(on);
+		return { success: on ? '📍 Pozice se po naskenování vyžaduje' : '📍 Vyžadování pozice vypnuto' };
 	},
 	deviceCallMode: async ({ request }) => {
 		const id = Number((await request.formData()).get('id'));

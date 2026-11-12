@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from './db';
-import { productLocations, products } from './db/schema';
+import { appMeta, productLocations, products } from './db/schema';
 import { resolveBarcode } from './wms';
 import { getLocation, parseLocation } from '$lib/warehouse/layout';
 import { brandColors, brandOf, type BrandColor } from '$lib/warehouse/brands';
@@ -174,4 +174,20 @@ export async function movePlacement(id: number, to: string, operatorCode?: strin
 	if (clash) await db.delete(productLocations).where(eq(productLocations.id, id));
 	else await db.update(productLocations).set({ location, operatorCode: operatorCode ?? null, createdAt: new Date() }).where(eq(productLocations.id, id));
 	return { row, from: row.location };
+}
+
+// ---------- setting: ask for a position after every scan of a product without one (default on)
+let askCache: boolean | null = null;
+export async function askOnScan() {
+	if (askCache !== null) return askCache;
+	const [row] = await db.select().from(appMeta).where(eq(appMeta.key, 'ask_location')).limit(1);
+	askCache = row ? row.value === '1' : true;
+	return askCache;
+}
+export async function setAskOnScan(on: boolean) {
+	await db
+		.insert(appMeta)
+		.values({ key: 'ask_location', value: on ? '1' : '0' })
+		.onConflictDoUpdate({ target: appMeta.key, set: { value: on ? '1' : '0' } });
+	askCache = on;
 }

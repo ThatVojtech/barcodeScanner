@@ -10,6 +10,7 @@
 	import LearnModal from '$lib/components/LearnModal.svelte';
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
 	import { parseLocation } from '$lib/warehouse/layout';
+	import { askIfNoLocation } from '$lib/askLocation.svelte';
 
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
@@ -47,10 +48,9 @@
 	// Positions: shown on each line; a product without one asks "Kde je zboží?" right after its scan
 	// svelte-ignore state_referenced_locally
 	let locMap = $state<Record<number, { location: string; unit: 'kus' | 'krabice' }[]>>(data.locations);
-	let locOpen = $state<{ product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice'; ask: boolean } | null>(null);
-	const skipAsk = new Set<number>();
-	function openLoc(product: { id: number; code: string; name: string }, unit: 'kus' | 'krabice' = 'kus', ask = false) {
-		locOpen = { product, unit, ask };
+	let locOpen = $state<{ product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice' } | null>(null);
+	function openLoc(product: { id: number; code: string; name: string }, unit: 'kus' | 'krabice' = 'kus') {
+		locOpen = { product, unit };
 	}
 
 	async function post(body: object) {
@@ -91,10 +91,11 @@
 			lastCode = code;
 			lastMsg = r.message;
 			const it = r.productId ? order.items.find((i) => i.productId === r.productId) : null;
-			if (it && !locMap[it.productId]?.length && !skipAsk.has(it.productId)) {
-				skipAsk.add(it.productId);
-				openLoc(it.product, (r.multiplier ?? 1) > 1 ? 'krabice' : 'kus', true);
-			}
+			if (it)
+				askIfNoLocation(it.product, r.multiplier ?? 1, {
+					known: locMap[it.productId] ?? [],
+					onchange: (p) => (locMap = { ...locMap, [it.productId]: p })
+				});
 		} else if (r.unknown) {
 			buzz();
 			learning = code;
@@ -592,7 +593,6 @@
 		<ProductLocations
 			product={locOpen.product}
 			unit={locOpen.unit}
-			mode={locOpen.ask ? 'ask' : 'view'}
 			onclose={() => (locOpen = null)}
 			onchange={(p) => locOpen && (locMap = { ...locMap, [locOpen.product.id]: p.map((x) => ({ location: x.location, unit: x.unit })) })}
 		/>

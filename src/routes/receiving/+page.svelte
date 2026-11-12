@@ -11,6 +11,7 @@
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import { rememberRecent } from '$lib/recent';
 	import LearnModal from '$lib/components/LearnModal.svelte';
+	import { askIfNoLocation } from '$lib/askLocation.svelte';
 	import ProductFinder, { type PickedProduct } from '$lib/components/ProductFinder.svelte';
 
 	type Line = {
@@ -412,6 +413,7 @@
 			}
 			const mult = r.barcode?.multiplier ?? 1;
 			addLine(r.product, mult, mult);
+			askIfNoLocation(r.product, mult);
 		} catch (e) {
 			error('Server nedostupný – pípnutí se neuložilo, zkus znovu');
 		}

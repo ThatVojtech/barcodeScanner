@@ -75,7 +75,55 @@
 <div class="sheet {fmt}">
 	{#each shown as l (l.code)}
 		<div class="lbl">
-			<div class="qr">{@html l.svg}</div>
+			<div class="top">
+				<div class="qr">{@html l.svg}</div>
+				{#if l.pallet}
+					<!-- pallet racks: arrows, nobody reads text up there – ↓ floor, ↑ first beam, ↑↑ second beam -->
+					{@const ups = l.level - 1}
+					<svg class="lv" viewBox="0 0 40 100" aria-hidden="true">
+						{#if ups === 0}
+							<path d="M20 96 L2 62 H13 V6 H27 V62 H38 Z" fill="#000" />
+						{:else}
+							{#each Array.from({ length: ups }, (_, i) => i) as i (i)}
+								{@const h = 96 / ups}
+								{@const y0 = 2 + i * h}
+								<path
+									d="M20 {y0} L2 {y0 + h * 0.42} H13 V{y0 + h - 3} H27 V{y0 + h * 0.42 + 0} H38 Z"
+									fill="#000"
+								/>
+							{/each}
+						{/if}
+					</svg>
+				{:else}
+					<!-- small racks: the whole rack bottom-up, this shelf filled -->
+					<svg class="lv" viewBox="0 0 40 100" aria-hidden="true">
+						{#each Array.from({ length: l.levels }, (_, i) => i) as i (i)}
+							{@const n = i + 1}
+							{@const h = 96 / l.levels}
+							{@const y = 100 - 2 - n * h}
+							<rect
+								x="3"
+								y={y + 1.5}
+								width="34"
+								height={h - 3}
+								rx="2"
+								fill={n === l.level ? '#000' : 'none'}
+								stroke="#000"
+								stroke-width={n === l.level ? 0 : 1.6}
+							/>
+							<text
+								x="20"
+								y={y + h / 2 + 1}
+								text-anchor="middle"
+								dominant-baseline="middle"
+								font-size={Math.min(h * 0.62, 22)}
+								font-weight="900"
+								fill={n === l.level ? '#fff' : '#000'}>{n}</text
+							>
+						{/each}
+					</svg>
+				{/if}
+			</div>
 			<div class="code">{l.code}</div>
 			<div class="desc">{l.label}</div>
 		</div>
@@ -100,6 +148,15 @@
 		height: 100%;
 		display: block;
 	}
+	.top {
+		display: flex;
+		align-items: stretch;
+		gap: 2mm;
+	}
+	.lv {
+		width: 13mm;
+		flex: none;
+	}
 	.code {
 		font-weight: 900;
 		letter-spacing: 0.02em;
@@ -123,6 +180,9 @@
 	}
 	.a4 .qr {
 		width: 38mm;
+		height: 38mm;
+	}
+	.a4 .lv {
 		height: 38mm;
 	}
 	.a4 .code {
@@ -151,8 +211,11 @@
 		outline: 0.3mm dashed #999;
 	}
 	.roll .qr {
-		width: 37mm;
-		height: 37mm;
+		width: 36mm;
+		height: 36mm;
+	}
+	.roll .lv {
+		height: 36mm;
 	}
 	.roll .code {
 		font-size: 19pt;
