@@ -24,8 +24,35 @@
 	let what = $state<'all' | 'order' | 'pos'>('all');
 	let q = $state('');
 	let running = $state('');
-	let armed = $state('');
-	let armTimer: ReturnType<typeof setTimeout>;
+	/** row whose number series is being chosen before the invoice is made */
+	type Series = { ids: string; label: string };
+	let choose = $state<{ key: string; series: string; suggested: string; reason: string; loading: boolean; list: Series[] } | null>(null);
+	const FALLBACK: Series[] = [
+		{ ids: '265', label: 'Pokladna' },
+		{ ids: '266', label: 'Maloobchod (objednávky)' },
+		{ ids: '267', label: 'Zahraniční velkoobchod s DIČ' },
+		{ ids: '268', label: 'Zahraniční bez DIČ' },
+		{ ids: '269', label: 'Velkoobchod ČR' }
+	];
+
+	async function openChoose(r: Row) {
+		const key = keyOf(r);
+		choose = { key, series: r.kind === 'pos' ? '265' : '', suggested: '', reason: '', loading: true, list: FALLBACK };
+		try {
+			const x = await (await fetch(`/api/invoices?suggest=${key}`)).json();
+			if (choose?.key !== key) return;
+			choose.list = x.series_list ?? FALLBACK;
+			if (x.ok) {
+				choose.suggested = x.series;
+				choose.reason = x.reason;
+				if (!choose.series) choose.series = x.series;
+			} else choose.reason = `Návrh nejde zjistit (${x.error}) – vyber řadu sám`;
+		} catch (e) {
+			if (choose?.key === key) choose.reason = 'Návrh nejde zjistit – vyber řadu sám';
+		} finally {
+			if (choose?.key === key) choose.loading = false;
+		}
+	}
 	let result = $state<{ ok: boolean; text: string } | null>(null);
 
 	async function load() {
@@ -53,15 +80,9 @@
 	const day = (iso: string) => new Date(iso).toLocaleDateString('cs', { day: 'numeric', month: 'numeric' });
 
 	async function invoice(r: Row) {
-		if (running) return;
+		if (running || !choose?.series) return;
 		const key = keyOf(r);
-		if (armed !== key) {
-			armed = key;
-			clearTimeout(armTimer);
-			armTimer = setTimeout(() => (armed = ''), 4000);
-			return;
-		}
-		armed = '';
+		const series = choose.series;
 		running = key;
 		result = null;
 		try {
@@ -69,7 +90,7 @@
 				await fetch('/api/invoices', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ kind: r.kind, id: r.id })
+					body: JSON.stringify({ kind: r.kind, id: r.id, series })
 				})
 			).json();
 			if (!x.ok) {
@@ -89,6 +110,7 @@
 			error((e as Error).message);
 		} finally {
 			running = '';
+			choose = null;
 			await load();
 		}
 	}
@@ -108,7 +130,7 @@
 	</div>
 	<div class="text-[11px] text-gray-400">
 		Hotové výdejky (vychystané objednávky i pokladna, posledních 60 dní). Faktura se v Pohodě vytvoří přenosem celé výdejky – stejně, jako
-		když se to v Pohodě dělá ručně. Ťukni dvakrát.
+		když se to v Pohodě dělá ručně. Před vytvořením vybereš číselnou řadu.
 	</div>
 
 	<div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -155,13 +177,39 @@
 						{#if r.invoiceNote}<div class="text-[11px] {r.invoiceNote.startsWith('⚠') ? 'font-bold text-amber-400' : 'text-gray-500'}">{r.invoiceNote}</div>{/if}
 					{:else}
 						{#if r.invoiceNote}<div class="mt-0.5 font-bold text-red-400">Minule: {r.invoiceNote}</div>{/if}
-						<button
-							class="btn mt-1.5 w-full py-2 text-xs font-black {armed === key ? 'bg-red-600' : 'bg-indigo-600'}"
-							disabled={!!running}
-							onclick={() => invoice(r)}
-						>
-							{running === key ? 'Vytvářím fakturu…' : armed === key ? 'Opravdu? Ťukni znovu' : '🧾 Přenést na fakturu'}
-						</button>
+						{#if choose?.key === key}
+							<div class="mt-1.5 rounded-lg border border-indigo-500/60 bg-gray-950 p-2">
+								<div class="text-[11px] font-bold text-gray-300">Číselná řada faktury:</div>
+								<div class="mt-1 flex flex-col gap-1">
+									{#each choose.list as sr (sr.ids)}
+										<button
+											class="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm {choose.series === sr.ids
+												? 'bg-indigo-600 font-black text-white'
+												: 'bg-gray-800 text-gray-200'}"
+											disabled={!!running}
+											onclick={() => choose && (choose.series = sr.ids)}
+										>
+											<span class="font-mono font-black">{sr.ids}</span>
+											<span class="flex-1">{sr.label}</span>
+											{#if choose.suggested === sr.ids}<span class="rounded bg-emerald-600 px-1.5 text-[10px] font-black text-white">návrh</span>{/if}
+										</button>
+									{/each}
+								</div>
+								<div class="mt-1 text-[11px] text-gray-400">{choose.loading ? 'Zjišťuji zákazníka v Pohodě…' : choose.reason}</div>
+								<button
+									class="btn mt-1.5 w-full bg-emerald-600 py-2.5 text-sm font-black"
+									disabled={!!running || !choose.series}
+									onclick={() => invoice(r)}
+								>
+									{running === key ? 'Vytvářím fakturu…' : choose.series ? `✔ Vytvořit fakturu v řadě ${choose.series}` : 'Vyber řadu'}
+								</button>
+								<button class="btn mt-1 w-full bg-gray-800 py-1.5 text-xs" disabled={!!running} onclick={() => (choose = null)}>Zrušit</button>
+							</div>
+						{:else}
+							<button class="btn mt-1.5 w-full bg-indigo-600 py-2 text-xs font-black" disabled={!!running} onclick={() => openChoose(r)}>
+								🧾 Přenést na fakturu
+							</button>
+						{/if}
 					{/if}
 				</div>
 			{:else}

@@ -1380,6 +1380,36 @@ export async function pushQueuedPosSalesToPohoda(onlyIds?: number[]) {
 
 export type InvoiceSource = { kind: 'order' | 'pos'; id: number };
 
+/** Number series of issued invoices (Pohoda prefix → meaning) */
+export const INVOICE_SERIES = [
+	{ ids: '265', label: 'Pokladna' },
+	{ ids: '266', label: 'Maloobchod (objednávky)' },
+	{ ids: '267', label: 'Zahraniční velkoobchod s DIČ' },
+	{ ids: '268', label: 'Zahraniční bez DIČ' },
+	{ ids: '269', label: 'Velkoobchod ČR' }
+] as const;
+export type InvoiceSeries = (typeof INVOICE_SERIES)[number]['ids'];
+const isSeries = (v: unknown): v is InvoiceSeries => INVOICE_SERIES.some((x) => x.ids === v);
+
+/**
+ * Suggested series from the customer of the order (read fresh from Pohoda):
+ * POS → 265; abroad → 267 with DIČ / 268 without; Czech company (IČO/DIČ or B2B) → 269; else 266.
+ */
+export async function suggestInvoiceSeries(src: InvoiceSource): Promise<{ series: InvoiceSeries; reason: string }> {
+	if (src.kind === 'pos') return { series: '265', reason: 'prodej na pokladně' };
+	const [o] = await db.select().from(orders).where(eq(orders.id, src.id)).limit(1);
+	if (!o) throw new Error('Objednávka nenalezena');
+	const inner = await fetchPohodaOrderRaw(o.pohodaOrderId);
+	const pi = inner?.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
+	const addr = pi.match(/<typ:address>([\s\S]*?)<\/typ:address>/)?.[1] ?? pi;
+	const country = (addr.match(/<typ:country>[\s\S]*?<typ:ids>([^<]*)<\/typ:ids>/)?.[1] ?? 'CZ').trim().toUpperCase() || 'CZ';
+	const dic = addr.match(/<typ:dic>([^<]*)<\/typ:dic>/)?.[1]?.trim() ?? '';
+	const ico = addr.match(/<typ:ico>([^<]*)<\/typ:ico>/)?.[1]?.trim() ?? '';
+	if (country !== 'CZ') return dic ? { series: '267', reason: `${country}, DIČ ${dic}` } : { series: '268', reason: `${country}, bez DIČ` };
+	if (dic || ico || o.isB2b) return { series: '269', reason: ['firma', ico && `IČO ${ico}`, dic && `DIČ ${dic}`].filter(Boolean).join(', ') };
+	return { series: '266', reason: 'zákazník bez IČO' };
+}
+
 /** Linked documents of one agenda from an export (<x:linkedDocuments>) */
 function linkedDocs(inner: string, prefix: string, agenda: string) {
 	const out: { id: number; number: string }[] = [];
@@ -1489,19 +1519,20 @@ const UNCERTAIN = 'Bez odpovědi Pohody';
  * Never twice: an invoice already linked to the výdejka (made by hand or by us) is only recorded.
  */
 const invoicing = new Set<string>();
-export async function createInvoiceFromVydejka(src: InvoiceSource) {
+export async function createInvoiceFromVydejka(src: InvoiceSource, series: InvoiceSeries) {
+	if (!isSeries(series)) throw new Error('Vyber číselnou řadu faktury');
 	const key = `${src.kind}-${src.id}`;
 	// a second tap / second device while the first is still waiting for Pohoda must not make a 2nd invoice
 	if (invoicing.has(key)) throw new Error('Faktura se právě vytváří – počkej na výsledek');
 	invoicing.add(key);
 	try {
-		return await createInvoice(src);
+		return await createInvoice(src, series);
 	} finally {
 		invoicing.delete(key);
 	}
 }
 
-async function createInvoice(src: InvoiceSource) {
+async function createInvoice(src: InvoiceSource, series: InvoiceSeries) {
 	const s = await loadInvoiceSource(src);
 	if (s.invoiceNumber) return { invoiceNumber: s.invoiceNumber, already: true, warnings: [] as string[] };
 
@@ -1541,7 +1572,7 @@ async function createInvoice(src: InvoiceSource) {
 	const label = slipData.map((v) => v.number || v.id).join(', ');
 	const xml = envelope(
 		`fv-${s.ext}`,
-		`<inv:invoice version="2.0"><inv:links>${links}</inv:links><inv:invoiceHeader><inv:invoiceType>issuedInvoice</inv:invoiceType>${extIdXml('inv', s.ext)}${s.vs ? `<inv:symVar>${esc(s.vs)}</inv:symVar>` : ''}<inv:intNote>${esc(`Z výdejky ${label} (obj. ${s.orderNumber}) | WMS ${marker(s.ext)}`)}</inv:intNote></inv:invoiceHeader></inv:invoice>`
+		`<inv:invoice version="2.0"><inv:links>${links}</inv:links><inv:invoiceHeader><inv:invoiceType>issuedInvoice</inv:invoiceType>${extIdXml('inv', s.ext)}<inv:number><typ:ids>${series}</typ:ids></inv:number>${s.vs ? `<inv:symVar>${esc(s.vs)}</inv:symVar>` : ''}<inv:intNote>${esc(`Z výdejky ${label} (obj. ${s.orderNumber}) | WMS ${marker(s.ext)}`)}</inv:intNote></inv:invoiceHeader></inv:invoice>`
 	);
 	let item: any;
 	try {
@@ -1583,6 +1614,7 @@ async function createInvoice(src: InvoiceSource) {
 		}
 	}
 	invoiceNumber = invoiceNumber || (invoiceId ? String(invoiceId) : 'OK');
+	if (/^\d/.test(invoiceNumber) && !invoiceNumber.startsWith(series)) warnings.push(`faktura má číslo ${invoiceNumber}, čekal jsem řadu ${series}`);
 	await s.save({ invoiceId, invoiceNumber, invoiceNote: warnings.length ? '⚠ ' + warnings.join('; ') : null });
 	console.log(`[invoice] ${s.ext} → ${invoiceNumber}${warnings.length ? ' ⚠ ' + warnings.join('; ') : ''}`);
 	return { invoiceNumber, already: false, warnings };
