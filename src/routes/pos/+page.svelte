@@ -8,7 +8,7 @@
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
 	import ProductCard from '$lib/components/ProductCard.svelte';
 
-	type TierKey = 'moc' | 'silver' | 'gold' | 'plat';
+	type TierKey = 'moc' | 'silver' | 'gold' | 'plat' | 'nakup';
 	type TierPrice = { with_vat: number; without_vat: number; label: string };
 	type CartItem = {
 		code: string;
@@ -20,12 +20,44 @@
 		stock_qty: number | null;
 		qty: number;
 		customPriceWithVat: number | null;
-		tiers: Record<TierKey, TierPrice>;
+		tiers: Record<Exclude<TierKey, 'nakup'>, TierPrice> & { nakup?: TierPrice };
 		// e-shop sale price (0 = none); optional because carts saved before this field don't have it
 		action_price_vat?: number;
 	};
 
-	const TIER_CODE: Record<TierKey, string> = { moc: '', silver: 'S', gold: 'G', plat: 'P' };
+	const TIER_CODE: Record<TierKey, string> = { moc: '', silver: 'S', gold: 'G', plat: 'P', nakup: 'N' };
+
+	// Customer from the Pohoda address book (optional): goes into the order → výdejka → invoice
+	type Customer = { id: number; name: string; ico: string | null; city: string | null };
+	let customer = $state<Customer | null>(null);
+	let showCustomer = $state(false);
+	let customerQuery = $state('');
+	let customerResults = $state<Customer[]>([]);
+	let customerTimer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		if (!showCustomer) return;
+		const q = customerQuery.trim();
+		clearTimeout(customerTimer);
+		customerTimer = setTimeout(async () => {
+			try {
+				customerResults = await (await fetch(`/api/partners?book=1&q=${encodeURIComponent(q)}`)).json();
+			} catch {
+				customerResults = [];
+			}
+		}, 150);
+	});
+
+	/** "Nákupka" level: products in the cart from before it existed get their purchase price now */
+	async function ensureNakup() {
+		for (const it of cart.filter((i) => !i.tiers.nakup)) {
+			try {
+				const d = await (await fetch(`/api/pos/price?code=${encodeURIComponent(it.code)}`)).json();
+				if (d.ok && d.tiers?.nakup) it.tiers = d.tiers;
+			} catch {}
+		}
+	}
+	/** product without a purchase price on its card: at "Nákupka" it stays on MoC – shown on the line */
+	const noCost = (i: CartItem) => tier === 'nakup' && i.customPriceWithVat === null && !(i.tiers.nakup && i.tiers.nakup.with_vat > 0);
 
 	let tier = $state<TierKey>('moc');
 	let cart = $state<CartItem[]>([]);
@@ -78,7 +110,7 @@
 	let lastOrderInfo = $state('');
 
 	// Parked carts + persistence: the cart survives navigation, app restarts and screen-off
-	type ParkedCart = { id: number; items: CartItem[]; tier: TierKey; savedAt: number };
+	type ParkedCart = { id: number; items: CartItem[]; tier: TierKey; savedAt: number; customer?: Customer | null };
 	const STORE_KEY = 'wms_pos_carts_v1';
 	let parked = $state<ParkedCart[]>([]);
 	let restored = false;
@@ -89,6 +121,7 @@
 			if (d) {
 				cart = Array.isArray(d.cart) ? d.cart : [];
 				tier = d.tier ?? 'moc';
+				customer = d.customer ?? null;
 				parked = Array.isArray(d.parked) ? d.parked : [];
 				selectedCode = cart[0]?.code ?? '';
 			}
@@ -97,7 +130,7 @@
 	});
 
 	$effect(() => {
-		const snap = JSON.stringify({ cart, tier, parked });
+		const snap = JSON.stringify({ cart, tier, parked, customer });
 		if (!restored) return;
 		try {
 			localStorage.setItem(STORE_KEY, snap);
@@ -110,10 +143,11 @@
 	/** Puts the current cart aside (e.g. a customer walks in while I'm on another one) */
 	function parkCart() {
 		if (!cart.length) return;
-		parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now() });
+		parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now(), customer: $state.snapshot(customer) });
 		cart = [];
 		selectedCode = '';
 		tier = 'moc';
+		customer = null;
 		ok();
 	}
 
@@ -123,9 +157,10 @@
 		if (idx < 0) return;
 		const p = parked[idx];
 		parked.splice(idx, 1);
-		if (cart.length) parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now() });
+		if (cart.length) parked.push({ id: Date.now(), items: $state.snapshot(cart), tier, savedAt: Date.now(), customer: $state.snapshot(customer) });
 		cart = p.items;
 		tier = p.tier;
+		customer = p.customer ?? null;
 		selectedCode = cart[0]?.code ?? '';
 	}
 
@@ -446,6 +481,7 @@
 					body: JSON.stringify({
 						tier,
 						paymentMethod: method,
+						partnerId: customer?.id ?? null,
 						items: cart.map((i) => ({
 							code: i.code,
 							name: i.full_name,
@@ -624,6 +660,7 @@
 			cart = [];
 			selectedCode = '';
 			tier = 'moc';
+			customer = null;
 			payModal = '';
 			cashGiven = null;
 			qrPay = null;
@@ -694,6 +731,10 @@
 				break;
 			case 'tier_plat':
 				tier = 'plat';
+				break;
+			case 'tier_nakup':
+				tier = 'nakup';
+				ensureNakup();
 				break;
 			case 'qty_edit':
 				if (activeItemCode) openQtyModal(activeItemCode);
@@ -777,12 +818,20 @@
 			{/if}
 		</form>
 
+		<button
+			type="button"
+			class="rounded-lg px-2 py-1 text-xs font-bold {customer ? 'bg-sky-600 text-white' : 'bg-gray-800 text-gray-300'}"
+			title="Zákazník z adresáře Pohody"
+			onclick={() => ((customerQuery = ''), (showCustomer = true))}
+		>
+			👤
+		</button>
 		{#if cart.length > 0}
 			<button
 				type="button"
 				class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300"
 				title="Vyčistit košík"
-				onclick={() => confirm('Vyčistit košík?') && ((cart = []), (selectedCode = ''), (tier = 'moc'))}
+				onclick={() => confirm('Vyčistit košík?') && ((cart = []), (selectedCode = ''), (tier = 'moc'), (customer = null))}
 			>
 				✕
 			</button>
@@ -794,6 +843,18 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if customer}
+		<div class="flex items-center gap-2 border-b border-gray-800 bg-sky-950/70 px-2 py-1 text-xs">
+			<span class="min-w-0 flex-1 truncate font-bold text-sky-200">👤 {customer.name}{customer.ico ? ` · IČO ${customer.ico}` : ''}</span>
+			<button type="button" class="rounded bg-gray-800 px-2 py-0.5 font-bold text-gray-300" onclick={() => (customer = null)}>✕</button>
+		</div>
+	{/if}
+	{#if tier === 'nakup' && cart.length}
+		<div class="border-b border-gray-800 bg-amber-950/70 px-2 py-1 text-xs font-bold text-amber-200">
+			Ceník: {cart.find((i) => i.tiers.nakup)?.tiers.nakup?.label ?? 'Nákupka'} (s DPH)
+		</div>
+	{/if}
 
 	<!-- Compact Cart List -->
 	<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
@@ -817,6 +878,9 @@
 					<div class="flex items-center gap-1.5 text-[10px] text-gray-400">
 						<span class="font-mono">{item.code}</span>
 						<span>· {fmt(uPrice)}/ks</span>
+						{#if noCost(item)}
+							<span class="rounded bg-red-600 px-1 font-bold text-white">⚠ nemá nákupku – MoC</span>
+						{/if}
 						{#if item.action_price_vat}
 							<button
 								type="button"
@@ -1062,6 +1126,39 @@
 {/if}
 
 <!-- Step 1: confirm → creates the order in Pohoda -->
+{#if showCustomer}
+	<div class="fixed inset-0 z-50 flex flex-col gap-2 bg-gray-950 p-2.5">
+		<div class="flex items-center justify-between gap-2">
+			<h2 class="text-base font-black">👤 Zákazník</h2>
+			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-bold" onclick={() => (showCustomer = false)}>✕</button>
+		</div>
+		<!-- svelte-ignore a11y_autofocus -->
+		<input
+			class="w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white"
+			placeholder="Hledej firmu nebo IČO…"
+			bind:value={customerQuery}
+			autofocus
+		/>
+		<div class="flex flex-1 flex-col gap-1 overflow-auto">
+			<button
+				class="rounded-lg bg-gray-800 px-3 py-2 text-left text-sm font-bold text-gray-300"
+				onclick={() => ((customer = null), (showCustomer = false))}>Koncový zákazník (bez firmy)</button
+			>
+			{#each customerResults as c (c.id)}
+				<button
+					class="rounded-lg px-3 py-2 text-left text-sm {customer?.id === c.id ? 'bg-sky-700 text-white' : 'bg-gray-900 text-gray-200'}"
+					onclick={() => ((customer = { id: c.id, name: c.name, ico: c.ico, city: c.city }), (showCustomer = false), ok())}
+				>
+					<div class="font-bold">{c.name}</div>
+					<div class="text-[11px] text-gray-400">{[c.ico ? `IČO ${c.ico}` : '', c.city ?? ''].filter(Boolean).join(' · ')}</div>
+				</button>
+			{:else}
+				<div class="p-3 text-center text-sm text-gray-500">Nic nenalezeno. Adresář se stahuje z Pohody v Synchronizaci.</div>
+			{/each}
+		</div>
+	</div>
+{/if}
+
 {#if payModal === 'confirm'}
 	<div class="fixed inset-0 z-40 flex flex-col justify-between bg-gray-950 p-2.5">
 		<div class="flex items-center justify-between">
@@ -1073,6 +1170,10 @@
 				<div class="text-xs text-gray-400">K úhradě</div>
 				<div class="text-3xl font-black text-white">{fmtRound(Math.round(totalActive))} Kč</div>
 				<div class="text-[11px] text-gray-400">{totalPcs} ks · {fmt(totalWithoutVat)} Kč bez DPH</div>
+				<div class="mt-1 text-xs font-bold {customer ? 'text-sky-300' : 'text-gray-500'}">👤 {customer ? customer.name : 'Koncový zákazník'}</div>
+				{#if cart.some(noCost)}
+					<div class="mt-1 text-xs font-bold text-red-400">⚠ Některé produkty nemají nákupku – jsou za MoC</div>
+				{/if}
 			</div>
 			<div class="max-h-60 overflow-auto rounded-xl border border-gray-800 bg-gray-900/60 p-2 text-xs text-gray-300">
 				{#each cart as it}

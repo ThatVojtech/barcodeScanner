@@ -210,6 +210,21 @@ const initPromise = pglite
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS customer_name text;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS last_error text;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS paid boolean NOT NULL DEFAULT false;
+		-- invoices from výdejky (manual button) + custom prices when an order becomes a výdejka
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS price_vat real;
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS pay_vat boolean;
+		ALTER TABLE order_items ADD COLUMN IF NOT EXISTS price_override real;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS vydejka_id integer;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS vydejka_number varchar(64);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS invoice_id integer;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS invoice_number varchar(64);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS invoice_note text;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS synced_at timestamp;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS vydejka_id integer;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS invoice_id integer;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS invoice_number varchar(64);
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS invoice_note text;
+		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS partner_id integer;
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS uncertain boolean NOT NULL DEFAULT false;
 		ALTER TABLE receiving_queue ADD COLUMN IF NOT EXISTS last_error text;
 

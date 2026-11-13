@@ -194,6 +194,24 @@
 	</section>
 
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
+		<h2 class="text-lg font-black">Faktury a ceny</h2>
+		<div class="flex flex-wrap gap-2">
+			<a href="/faktury" class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-black text-white">🧾 Faktury z výdejek</a>
+		</div>
+		<form method="POST" action="?/costMarkup" use:enhance class="flex flex-wrap items-center gap-2 rounded-lg bg-gray-800 px-3 py-2">
+			<span class="flex-1">
+				<span class="font-black">Ceník „Nákupka“ = nákupní cena + DPH + přirážka</span>
+				<span class="block text-xs text-gray-400">
+					Pokladna klávesa 9 a tlačítko „Nákupka +“ při úpravě cen objednávky. Nákupní cena je ze skladové karty v Pohodě (poslední naskladnění).
+				</span>
+			</span>
+			<input name="pct" class="w-20 rounded-lg bg-gray-950 px-2 py-1.5 text-right font-black" inputmode="decimal" value={data.costMarkup} />
+			<span class="font-bold">%</span>
+			<button class="rounded-lg bg-teal-700 px-3 py-1.5 text-sm font-black text-white">Uložit</button>
+		</form>
+	</section>
+
+	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
 		<h2 class="text-lg font-black">Tiskárna štítků (Zebra)</h2>
 		{#if data.printing.agent && data.printing.agent.ago < 30}
 			<p class="text-xs font-bold text-emerald-300">

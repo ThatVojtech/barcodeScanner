@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { extraIcon, extraPrice } from '$lib/orderExtras';
+	import OrderPrices from '$lib/components/OrderPrices.svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, error } from '$lib/feedback.svelte';
@@ -13,6 +14,9 @@
 
 	let { data } = $props();
 	let running = $state('');
+	/** order whose prices are being edited (💰 Upravit ceny) */
+	let pricesFor = $state<number | null>(null);
+	const kc = (n: number) => n.toLocaleString('cs-CZ', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
 	type DiffItem = { code: string; name: string; isNew: boolean; changes: string[] };
 	let pullPreviewDiffs = $state<DiffItem[] | null>(null);
@@ -250,6 +254,16 @@
 
 <svelte:window onkeydown={listeningForAction ? handleKeybindCapture : undefined} />
 
+{#if pricesFor !== null}
+	<OrderPrices
+		orderId={pricesFor}
+		onclose={(saved) => {
+			pricesFor = null;
+			if (saved) invalidateAll();
+		}}
+	/>
+{/if}
+
 <div class="flex flex-1 flex-col gap-2 p-2">
 	<div class="flex items-center gap-2">
 		<a href="/" class="btn bg-gray-800 px-3 py-1.5">←</a>
@@ -257,6 +271,7 @@
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<h1 class="flex-1 text-lg font-black select-none" onclick={onHeaderTap}>Synchronizace</h1>
+		<a href="/faktury" class="btn bg-indigo-600 px-3 py-1.5 text-xs font-black">🧾 Faktury z výdejek</a>
 	</div>
 
 	<div class="rounded-lg bg-gray-900 p-2 text-xs text-gray-300">
@@ -297,6 +312,13 @@
 							<div class={l.kind === 'swap' ? 'text-amber-300' : l.qty < l.orderedQty ? 'text-amber-200' : 'text-gray-200'}>
 								<span class="font-mono">{l.qty}{l.qty < l.orderedQty ? `/${l.orderedQty}` : ''} ks</span>
 								{l.code} – {l.name}{l.kind === 'swap' ? ` (záměna za ${l.originalCode})` : ''}
+								{#if l.priceOverride != null}
+									<span class="font-bold whitespace-nowrap text-amber-300">
+										· {#if l.priceVat != null}<span class="text-gray-500 line-through">{kc(l.priceVat)}</span>{/if} {kc(l.priceOverride)} Kč/ks</span
+									>
+								{:else if l.priceVat != null}
+									<span class="whitespace-nowrap text-gray-500">· {kc(l.priceVat)} Kč/ks</span>
+								{/if}
 							</div>
 						{/each}
 						{#each po.extras as l (l.id)}
@@ -306,6 +328,18 @@
 						{#each po.notPicked as r}<div class="text-red-400">Nevydá (nenapípáno): {r}</div>{/each}
 						{#each po.warnings as w}<div class="mt-0.5 font-bold text-amber-400">⚠ {w}</div>{/each}
 						<div class="mt-0.5 text-[11px] text-gray-500">Objednávka v Pohodě zůstane, jen se označí jako vyřízená.</div>
+						{#if po.lines.some((l) => l.priceOverride != null)}
+							<div class="mt-1 rounded bg-amber-950/60 px-2 py-1 font-bold text-amber-300">
+								💰 Ceny na míru: {po.lines.filter((l) => l.priceOverride != null).length} z {po.lines.length} – výdejka je použije
+							</div>
+						{/if}
+						<button
+							class="btn mt-1.5 w-full py-2 text-xs font-black bg-amber-700"
+							disabled={!!running}
+							onclick={() => (pricesFor = po.id)}
+						>
+							💰 Upravit ceny (na míru / nákupka)
+						</button>
 						<button
 							class="btn mt-1.5 w-full py-2 text-xs font-black {armed === key + po.id ? 'bg-red-600' : 'bg-emerald-700'}"
 							disabled={!!running}

@@ -24,6 +24,7 @@ const NS = {
 	ord: 'http://www.stormware.cz/schema/version_2/order.xsd',
 	vyd: 'http://www.stormware.cz/schema/version_2/vydejka.xsd',
 	pri: 'http://www.stormware.cz/schema/version_2/prijemka.xsd',
+	inv: 'http://www.stormware.cz/schema/version_2/invoice.xsd',
 	lAdb: 'http://www.stormware.cz/schema/version_2/list_addBook.xsd'
 };
 
@@ -438,7 +439,16 @@ export async function getPendingChangesForPohoda() {
 				customerName: o.customerName,
 				pickedBy: o.pickedBy,
 				totalPcs: plan.lines.reduce((s, l) => s + l.qty, 0),
-				lines: plan.lines.map((l) => ({ kind: l.kind, code: l.code, name: l.name, qty: l.qty, orderedQty: l.orderedQty, originalCode: l.originalCode ?? null })),
+				lines: plan.lines.map((l) => ({
+					kind: l.kind,
+					code: l.code,
+					name: l.name,
+					qty: l.qty,
+					orderedQty: l.orderedQty,
+					originalCode: l.originalCode ?? null,
+					priceVat: l.priceVat,
+					priceOverride: l.priceOverride
+				})),
 				extras: plan.extras,
 				removed: plan.removed,
 				notPicked: plan.notPicked,
@@ -542,6 +552,21 @@ function parseOrderIntNote(intNote: string) {
 }
 
 /** Downloads open (not executed) received orders -> orders + order_items */
+/** Pohoda VAT rate name → percent (Czech rates since 2024) */
+export const VAT_PERCENT: Record<string, number> = { high: 21, low: 12, third: 12, none: 0 };
+
+/** Price per piece with VAT of a parsed order line, after its discount (null for foreign currency / no price) */
+function orderItemPrice(it: any): { withVat: number; payVat: boolean } | null {
+	const hc = it.homeCurrency;
+	if (!hc || hc.unitPrice == null || it.foreignCurrency) return null;
+	const unit = num(hc.unitPrice);
+	const payVat = str(it.payVAT) === 'true';
+	const pct = it.percentVAT != null && str(it.percentVAT) !== '' ? num(it.percentVAT) : (VAT_PERCENT[str(it.rateVAT)] ?? 0);
+	const disc = num(it.discountPercentage);
+	const base = unit * (1 - disc / 100);
+	return { withVat: Math.round((payVat ? base : base * (1 + pct / 100)) * 100) / 100, payVat };
+}
+
 export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 	const days = Number(env.POHODA_ORDERS_DAYS || 500);
 	const dateFrom = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
@@ -612,7 +637,7 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		// POS sales are created by this app and get their výdejka right away – never pick them
 		if (/^POS Chainway/.test(intNote) || str(h.extId?.ids).startsWith('WMS-POS-')) continue;
 		openIds.add(pohodaOrderId);
-		const items: { productId: number; requestedQty: number; pohodaItemId: number | null }[] = [];
+		const items: { productId: number; requestedQty: number; pohodaItemId: number | null; priceVat: number | null; payVat: boolean | null }[] = [];
 		const extraLines: { id: number; text: string; qty: number; price: number }[] = [];
 		for (const it of o.orderDetail?.orderItem ?? []) {
 			const si = it.stockItem?.stockItem;
@@ -632,7 +657,8 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 				continue;
 			}
 			const itemId = parseInt(str(it.id));
-			items.push({ productId: pid, requestedQty: qty, pohodaItemId: Number.isFinite(itemId) ? itemId : null });
+			const pv = orderItemPrice(it);
+			items.push({ productId: pid, requestedQty: qty, pohodaItemId: Number.isFinite(itemId) ? itemId : null, priceVat: pv?.withVat ?? null, payVat: pv?.payVat ?? null });
 		}
 		if (!items.length) {
 			stats.skippedExecuted++;
@@ -852,13 +878,48 @@ async function vydejkaQuantities(vydejkaId: number) {
 		)
 	);
 	const qty = new Map<string, number>();
+	/** price per piece with VAT after discount, per stock code */
+	const prices = new Map<string, number>();
 	for (const m of raw.matchAll(/<vyd:vydejkaItem>([\s\S]*?)<\/vyd:vydejkaItem>/g)) {
 		const code = m[1].match(/<vyd:code>([^<]+)<\/vyd:code>/)?.[1]?.trim();
 		const q = parseFloat(m[1].match(/<vyd:quantity>([^<]+)<\/vyd:quantity>/)?.[1] ?? '0');
 		if (code) qty.set(code, (qty.get(code) ?? 0) + q);
+		const p = itemPriceVat(m[1], 'vyd');
+		if (code && p != null) prices.set(code, p);
 	}
 	const number = raw.match(/<vyd:vydejkaHeader>[\s\S]*?<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
-	return { qty, number };
+	return { qty, number, prices };
+}
+
+/**
+ * Price per piece with VAT (after the line discount) of an exported document line (výdejka / invoice).
+ * Uses priceVAT/price of the line when present (exact as Pohoda counted it), else unit price + rate.
+ */
+function itemPriceVat(x: string, p: string): number | null {
+	const q = parseFloat(x.match(new RegExp(`<${p}:quantity>([^<]+)<`))?.[1] ?? '0');
+	const hc = x.match(new RegExp(`<${p}:homeCurrency>([\\s\\S]*?)</${p}:homeCurrency>`))?.[1] ?? '';
+	const get = (t: string) => {
+		const v = hc.match(new RegExp(`<typ:${t}>([^<]+)</typ:${t}>`))?.[1];
+		return v == null ? null : parseFloat(v);
+	};
+	const price = get('price');
+	const vat = get('priceVAT');
+	if (price != null && q > 0) return Math.round(((price + (vat ?? 0)) / q) * 100) / 100;
+	const unit = get('unitPrice');
+	if (unit == null) return null;
+	const payVat = x.match(new RegExp(`<${p}:payVAT>([^<]+)<`))?.[1] === 'true';
+	const rate = x.match(new RegExp(`<${p}:rateVAT>([^<]+)<`))?.[1] ?? 'none';
+	const pctRaw = x.match(new RegExp(`<${p}:percentVAT>([^<]+)<`))?.[1];
+	const pct = pctRaw != null ? parseFloat(pctRaw) : (VAT_PERCENT[rate] ?? 0);
+	const disc = parseFloat(x.match(new RegExp(`<${p}:discountPercentage>([^<]+)<`))?.[1] ?? '0');
+	const base = unit * (1 - disc / 100);
+	return Math.round((payVat ? base : base * (1 + pct / 100)) * 100) / 100;
+}
+
+/** Item XML that sets a custom price: per piece with VAT, no discount */
+function customPriceXml(l: VydejkaPlanLine) {
+	if (l.priceOverride == null) return '';
+	return `<vyd:payVAT>true</vyd:payVAT><vyd:discountPercentage>0</vyd:discountPercentage><vyd:homeCurrency><typ:unitPrice>${l.priceOverride.toFixed(2)}</typ:unitPrice></vyd:homeCurrency>`;
 }
 
 /**
@@ -885,6 +946,9 @@ async function closeDoneInPohoda(orderNumber: string, orderId: number, lines: Vy
 		.update(orders)
 		.set({
 			status: 'SYNCED_TO_POHODA',
+			syncedAt: new Date(),
+			vydejkaId: slips[0]?.id ?? null,
+			vydejkaNumber: label || null,
 			pohodaNote: `Výdejka ${label} – udělaná ručně v Pohodě${warnings.length ? ' ⚠ ' + warnings.join('; ') : ' (sedí s vychystaným)'}`
 		})
 		.where(eq(orders.id, orderId));
@@ -913,6 +977,15 @@ export type VydejkaPlanLine = {
 	orderedQty: number;
 	pohodaItemId: number | null;
 	originalCode?: string;
+	/** order line id in this app */
+	itemId: number;
+	/** price per piece with VAT in the Pohoda order (null = unknown, synced by an older version) */
+	priceVat: number | null;
+	/** custom price per piece with VAT for the výdejka */
+	priceOverride: number | null;
+	vatRate: number;
+	/** purchase price without VAT from the stock card (last receipt) */
+	purchasingPrice: number;
 };
 
 /** What the výdejka for a picked order will contain (local data only – used for the preview, too) */
@@ -941,7 +1014,12 @@ export async function planVydejka(orderId: number) {
 			qty: it.pickedQty,
 			orderedQty: it.requestedQty,
 			pohodaItemId: it.pohodaItemId,
-			originalCode: it.originalProduct?.code
+			originalCode: it.originalProduct?.code,
+			itemId: it.id,
+			priceVat: it.priceVat,
+			priceOverride: it.priceOverride,
+			vatRate: it.product.vatRate,
+			purchasingPrice: it.product.purchasingPrice
 		});
 	}
 	const warnings: string[] = [];
@@ -971,8 +1049,16 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 		throw new Error('Objednávka je stažená starší verzí – stáhni objednávky znovu a dokonči ji znovu.');
 
 	const extId = `WMS-ORD-${order.pohodaOrderId}`;
-	const markDone = async (note: string) =>
-		db.update(orders).set({ status: 'SYNCED_TO_POHODA', pohodaNote: note }).where(eq(orders.id, orderId));
+	const markDone = async (note: string, vyd?: { id: string; number: string }) =>
+		db
+			.update(orders)
+			.set({
+				status: 'SYNCED_TO_POHODA',
+				pohodaNote: note,
+				syncedAt: new Date(),
+				...(vyd ? { vydejkaId: Number(vyd.id) || null, vydejkaNumber: vyd.number || null } : {})
+			})
+			.where(eq(orders.id, orderId));
 
 	const inner = await fetchPohodaOrderRaw(order.pohodaOrderId);
 	if (!inner) throw new Error(`Objednávka ${order.orderNumber} v Pohodě neexistuje (smazaná?)`);
@@ -980,7 +1066,7 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 	// 1) Výdejka already made by us earlier (lost answer)? Then just finish locally.
 	const existing = await findOurVydejka(inner, extId);
 	if (existing) {
-		await markDone(`Výdejka ${existing.number || existing.id} (už existovala)`);
+		await markDone(`Výdejka ${existing.number || existing.id} (už existovala)`, { id: String(existing.id), number: existing.number });
 		return { producedId: String(existing.id), producedNumber: existing.number, warnings: [] as string[] };
 	}
 
@@ -1016,7 +1102,12 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 	const itemsXml = lines
 		.map((l) => {
 			if (l.kind === 'link') {
-				return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${l.pohodaItemId}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${l.qty}</vyd:quantity></vyd:vydejkaItem>`;
+				return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${l.pohodaItemId}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${l.qty}</vyd:quantity>${customPriceXml(l)}</vyd:vydejkaItem>`;
+			}
+			if (l.priceOverride != null) {
+				const orig = [...pohodaItems.values()].find((x) => x.includes(`<typ:ids>${l.originalCode}</typ:ids>`)) ?? '';
+				const rate = orig.match(/<ord:rateVAT[^>]*>([^<]+)<\/ord:rateVAT>/)?.[1];
+				return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${customPriceXml(l)}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
 			}
 			// Swapped product: same price as the ordered one
 			const orig = [...pohodaItems.values()].find((x) => x.includes(`<typ:ids>${l.originalCode}</typ:ids>`)) ?? '';
@@ -1061,13 +1152,21 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 				const got = back.qty.get(code) ?? 0;
 				if (Math.abs(got - q) > 0.001) warnings.push(`${code}: vydáno ${got} ks místo ${q} ks (v Pohodě chybí sklad?)`);
 			}
+			// custom prices: check Pohoda really used them
+			for (const l of lines) {
+				if (l.priceOverride == null) continue;
+				const got = back.prices.get(l.code);
+				if (got == null || Math.abs(got - l.priceOverride) > 0.011)
+					warnings.push(`${l.code}: cena ve výdejce ${got == null ? '?' : got.toFixed(2)} Kč místo ${l.priceOverride.toFixed(2)} Kč s DPH – oprav ji v Pohodě`);
+			}
 		} catch {
 			warnings.push('Nepodařilo se ověřit množství ve výdejce – zkontroluj ji v Pohodě.');
 		}
 	}
-	await markDone(
-		`Výdejka ${producedNumber || producedId || 'OK'}${warnings.length ? ' ⚠ ' + warnings.join('; ') : ''}`
-	);
+	await markDone(`Výdejka ${producedNumber || producedId || 'OK'}${warnings.length ? ' ⚠ ' + warnings.join('; ') : ''}`, {
+		id: producedId,
+		number: producedNumber
+	});
 	return { producedId, producedNumber, warnings };
 }
 
@@ -1090,6 +1189,8 @@ export async function enqueuePosOrder(input: {
 	operatorCode?: string | null;
 	customerName?: string;
 	variableSymbol?: string | null;
+	/** customer from the Pohoda address book (partners.id) */
+	partnerId?: number | null;
 }) {
 	if (!input.items.length) throw new Error('Košík je prázdný');
 	const totalWithVat = input.items.reduce((s, i) => s + i.unitPriceWithVat * i.qty, 0);
@@ -1103,6 +1204,7 @@ export async function enqueuePosOrder(input: {
 			itemsJson: JSON.stringify(input.items),
 			customerName: input.customerName?.trim() || null,
 			variableSymbol: input.variableSymbol || null,
+			partnerId: input.partnerId ?? null,
 			syncedToPohoda: false
 		})
 		.returning();
@@ -1144,9 +1246,14 @@ export async function createPosOrder(sale: PosSaleRow) {
 			.join('');
 		const payType = POS_PAY_TYPE[sale.paymentMethod];
 		const pay = POS_PAY_LABEL[sale.paymentMethod];
+		const partner = sale.partnerId ? (await db.select().from(partners).where(eq(partners.id, sale.partnerId)).limit(1))[0] : null;
+		// customer from the address book: linked by its id, so the výdejka and invoice have the full address
+		const partnerXml = partner
+			? `${partner.pohodaId ? `<typ:id>${partner.pohodaId}</typ:id>` : ''}<typ:address><typ:company>${esc(partner.name)}</typ:company>${partner.city ? `<typ:city>${esc(partner.city)}</typ:city>` : ''}${partner.street ? `<typ:street>${esc(partner.street)}</typ:street>` : ''}${partner.zip ? `<typ:zip>${esc(partner.zip)}</typ:zip>` : ''}${partner.ico ? `<typ:ico>${esc(partner.ico)}</typ:ico>` : ''}${partner.dic ? `<typ:dic>${esc(partner.dic)}</typ:dic>` : ''}</typ:address>`
+			: `<typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address>`;
 		const xml = envelope(
 			`pos-${sale.id}`,
-			`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType><ord:date>${today()}</ord:date><ord:text>${esc(pay ? `Prodej na pokladně – ${pay}` : 'Prodej na pokladně')}</ord:text><ord:partnerIdentity><typ:address><typ:name>${esc(sale.customerName || 'Pokladna (Koncový zákazník)')}</typ:name></typ:address></ord:partnerIdentity>${payType ? `<ord:paymentType><typ:paymentType>${payType}</typ:paymentType></ord:paymentType>` : ''}<ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()}${pay ? ` | Platba: ${pay}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(orderExt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
+			`<ord:order version="2.0"><ord:orderHeader>${extIdXml('ord', orderExt)}<ord:orderType>receivedOrder</ord:orderType><ord:date>${today()}</ord:date><ord:text>${esc(pay ? `Prodej na pokladně – ${pay}` : 'Prodej na pokladně')}</ord:text><ord:partnerIdentity>${partnerXml}</ord:partnerIdentity>${payType ? `<ord:paymentType><typ:paymentType>${payType}</typ:paymentType></ord:paymentType>` : ''}<ord:intNote>${esc(`POS Chainway | Hladina: ${sale.tier.toUpperCase()}${pay ? ` | Platba: ${pay}` : ''} | WMS: prodal=${signature(sale.operatorCode, sale.createdAt)} ${marker(orderExt)}`)}</ord:intNote></ord:orderHeader><ord:orderDetail>${itemsXml}</ord:orderDetail></ord:order>`
 		);
 		const { item } = await pohodaRequest(xml);
 		const d = item?.orderResponse?.producedDetails;
@@ -1263,6 +1370,276 @@ export async function pushQueuedPosSalesToPohoda(onlyIds?: number[]) {
 		results.push({ id: sale.id, totalWithVat: sale.totalWithVat, ...r });
 	}
 	return results;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Invoice from výdejka (manual button "Přenést na fakturu").          */
+/*  Pohoda transfers the whole výdejka (items, prices, partner) into a  */
+/*  new issued invoice – same as "Přenos" done by hand in Pohoda.       */
+/* ------------------------------------------------------------------ */
+
+export type InvoiceSource = { kind: 'order' | 'pos'; id: number };
+
+/** Linked documents of one agenda from an export (<x:linkedDocuments>) */
+function linkedDocs(inner: string, prefix: string, agenda: string) {
+	const out: { id: number; number: string }[] = [];
+	const block = inner.match(new RegExp(`<${prefix}:linkedDocuments>([\\s\\S]*?)</${prefix}:linkedDocuments>`))?.[1] ?? '';
+	for (const m of block.matchAll(/<typ:link>([\s\S]*?)<\/typ:link>/g)) {
+		if (!m[1].includes(`<typ:sourceAgenda>${agenda}</typ:sourceAgenda>`)) continue;
+		const id = Number(m[1].match(/<typ:id>(\d+)<\/typ:id>/)?.[1]);
+		if (id) out.push({ id, number: m[1].match(/<typ:number>([^<]+)<\/typ:number>/)?.[1] ?? '' });
+	}
+	return out;
+}
+
+async function fetchVydejkaRaw(id: number) {
+	const { raw } = await pohodaRequest(
+		envelope(
+			`getvyd-${id}`,
+			`<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka><ftr:filter><ftr:id>${id}</ftr:id></ftr:filter></lst:requestVydejka></lst:listVydejkaRequest>`
+		)
+	);
+	return raw.match(/<lst:vydejka version="2\.0">([\s\S]*?)<\/lst:vydejka>/)?.[1] ?? null;
+}
+
+async function fetchInvoiceRaw(id: number) {
+	const { raw } = await pohodaRequest(
+		envelope(
+			`getinv-${id}`,
+			`<lst:listInvoiceRequest version="2.0" invoiceType="issuedInvoice" invoiceVersion="2.0"><lst:requestInvoice><ftr:filter><ftr:id>${id}</ftr:id></ftr:filter></lst:requestInvoice></lst:listInvoiceRequest>`
+		)
+	);
+	return raw.match(/<lst:invoice version="2\.0">([\s\S]*?)<\/lst:invoice>/)?.[1] ?? null;
+}
+
+/** Invoice made earlier by this app (answer lost): searched by the marker since the given day */
+async function findOurInvoice(ext: string, since: Date) {
+	const from = new Date(since.getTime() - 864e5).toISOString().slice(0, 10);
+	const { raw } = await pohodaRequest(
+		envelope(
+			`findinv-${ext}`,
+			`<lst:listInvoiceRequest version="2.0" invoiceType="issuedInvoice" invoiceVersion="2.0"><lst:requestInvoice><ftr:filter><ftr:dateFrom>${from}</ftr:dateFrom></ftr:filter></lst:requestInvoice></lst:listInvoiceRequest>`
+		)
+	);
+	for (const m of raw.matchAll(/<lst:invoice version="2\.0">([\s\S]*?)<\/lst:invoice>/g)) {
+		if (!m[1].includes(marker(ext))) continue;
+		const id = Number(m[1].match(/<inv:id>(\d+)<\/inv:id>/)?.[1]);
+		const number = m[1].match(/<typ:numberRequested[^>]*>([^<]+)<\/typ:numberRequested>/)?.[1] ?? '';
+		if (id) return { id, number };
+	}
+	return null;
+}
+
+/** Lines of an exported document: quantity and price with VAT per stock code; total with VAT */
+function docLines(inner: string, prefix: string, itemTag: string) {
+	const qty = new Map<string, number>();
+	const prices = new Map<string, number>();
+	let total = 0;
+	for (const m of inner.matchAll(new RegExp(`<${prefix}:${itemTag}>([\\s\\S]*?)</${prefix}:${itemTag}>`, 'g'))) {
+		const code = m[1].match(new RegExp(`<${prefix}:code>([^<]+)<`))?.[1]?.trim() ?? '';
+		const q = parseFloat(m[1].match(new RegExp(`<${prefix}:quantity>([^<]+)<`))?.[1] ?? '0');
+		const p = itemPriceVat(m[1], prefix);
+		if (code) {
+			qty.set(code, (qty.get(code) ?? 0) + q);
+			if (p != null) prices.set(code, p);
+		}
+		if (p != null) total += p * q;
+	}
+	return { qty, prices, total: Math.round(total * 100) / 100 };
+}
+
+async function loadInvoiceSource(src: InvoiceSource) {
+	if (src.kind === 'order') {
+		const [o] = await db.select().from(orders).where(eq(orders.id, src.id)).limit(1);
+		if (!o) throw new Error('Objednávka nenalezena');
+		if (o.status !== 'SYNCED_TO_POHODA') throw new Error('Objednávka ještě nemá výdejku');
+		return {
+			pohodaOrderId: o.pohodaOrderId,
+			orderNumber: o.orderNumber,
+			invoiceNumber: o.invoiceNumber,
+			invoiceNote: o.invoiceNote,
+			since: o.syncedAt ?? o.completedAt ?? o.createdAt,
+			vs: null as string | null,
+			ext: `WMS-FV-ORD-${o.pohodaOrderId}`,
+			save: (v: Partial<{ invoiceId: number | null; invoiceNumber: string | null; invoiceNote: string | null }>) =>
+				db.update(orders).set(v).where(eq(orders.id, src.id))
+		};
+	}
+	const sale = await loadSale(src.id);
+	if (!sale) throw new Error('Prodej nenalezen');
+	if (!sale.syncedToPohoda || !sale.pohodaOrderId) throw new Error('Prodej ještě nemá výdejku v Pohodě');
+	return {
+		pohodaOrderId: sale.pohodaOrderId,
+		orderNumber: sale.pohodaOrderNumber ?? '',
+		invoiceNumber: sale.invoiceNumber,
+		invoiceNote: sale.invoiceNote,
+		since: sale.createdAt,
+		// QR payment went to the bank with this VS – the invoice keeps it so the bank pairs it
+		vs: sale.paymentMethod === 'qr' ? sale.variableSymbol : null,
+		ext: `WMS-FV-POS-${sale.id}`,
+		save: (v: Partial<{ invoiceId: number | null; invoiceNumber: string | null; invoiceNote: string | null }>) =>
+			db.update(posQueue).set(v).where(eq(posQueue.id, src.id))
+	};
+}
+
+const UNCERTAIN = 'Bez odpovědi Pohody';
+
+/**
+ * Creates the issued invoice from the výdejka(y) of a finished order / POS sale.
+ * Never twice: an invoice already linked to the výdejka (made by hand or by us) is only recorded.
+ */
+const invoicing = new Set<string>();
+export async function createInvoiceFromVydejka(src: InvoiceSource) {
+	const key = `${src.kind}-${src.id}`;
+	// a second tap / second device while the first is still waiting for Pohoda must not make a 2nd invoice
+	if (invoicing.has(key)) throw new Error('Faktura se právě vytváří – počkej na výsledek');
+	invoicing.add(key);
+	try {
+		return await createInvoice(src);
+	} finally {
+		invoicing.delete(key);
+	}
+}
+
+async function createInvoice(src: InvoiceSource) {
+	const s = await loadInvoiceSource(src);
+	if (s.invoiceNumber) return { invoiceNumber: s.invoiceNumber, already: true, warnings: [] as string[] };
+
+	const inner = await fetchPohodaOrderRaw(s.pohodaOrderId);
+	if (!inner) throw new Error(`Objednávka ${s.orderNumber} v Pohodě není (smazaná?)`);
+	const slips = linkedVydejky(inner);
+	if (!slips.length) throw new Error(`K objednávce ${s.orderNumber} není v Pohodě žádná výdejka`);
+
+	// 1) Already invoiced (by hand in Pohoda, or by us with a lost answer)?
+	const slipData: { id: number; number: string; inner: string }[] = [];
+	for (const v of slips) {
+		const vi = await fetchVydejkaRaw(v.id);
+		if (!vi) throw new Error(`Výdejku ${v.number || v.id} se nepodařilo z Pohody načíst`);
+		const inv = linkedDocs(vi, 'vyd', 'issuedInvoice')[0];
+		if (inv) {
+			const number = inv.number || String(inv.id);
+			await s.save({ invoiceId: inv.id, invoiceNumber: number, invoiceNote: 'Faktura už v Pohodě existovala' });
+			return { invoiceNumber: number, already: true, warnings: [] as string[] };
+		}
+		// any line already transferred (Přeneseno) = something was made from this výdejka by hand – don't touch it
+		if ([...vi.matchAll(/<vyd:transferred>([^<]+)<\/vyd:transferred>/g)].some((m) => parseFloat(m[1]) > 0))
+			throw new Error(`Výdejka ${v.number || v.id} už je v Pohodě (částečně) přenesená do jiného dokladu – fakturu udělej/zkontroluj ručně v Pohodě`);
+		slipData.push({ ...v, inner: vi });
+	}
+	if (s.invoiceNote?.startsWith(UNCERTAIN)) {
+		const found = await findOurInvoice(s.ext, s.since);
+		if (found) {
+			await s.save({ invoiceId: found.id, invoiceNumber: found.number, invoiceNote: 'Faktura už v Pohodě existovala' });
+			return { invoiceNumber: found.number, already: true, warnings: [] as string[] };
+		}
+	}
+
+	// 2) Transfer the whole výdejka(y) into a new issued invoice
+	const links = slipData
+		.map((v) => `<typ:link><typ:sourceAgenda>issueSlip</typ:sourceAgenda><typ:sourceDocument><typ:id>${v.id}</typ:id></typ:sourceDocument></typ:link>`)
+		.join('');
+	const label = slipData.map((v) => v.number || v.id).join(', ');
+	const xml = envelope(
+		`fv-${s.ext}`,
+		`<inv:invoice version="2.0"><inv:links>${links}</inv:links><inv:invoiceHeader><inv:invoiceType>issuedInvoice</inv:invoiceType>${extIdXml('inv', s.ext)}${s.vs ? `<inv:symVar>${esc(s.vs)}</inv:symVar>` : ''}<inv:intNote>${esc(`Z výdejky ${label} (obj. ${s.orderNumber}) | WMS ${marker(s.ext)}`)}</inv:intNote></inv:invoiceHeader></inv:invoice>`
+	);
+	let item: any;
+	try {
+		({ item } = await pohodaRequest(xml));
+	} catch (e) {
+		await s.save({ invoiceNote: isNoAnswer(e) ? `${UNCERTAIN}: ${(e as Error).message}` : (e as Error).message });
+		throw e;
+	}
+	const d = item?.invoiceResponse?.producedDetails;
+	const invoiceId = Number(str(d?.id)) || null;
+	let invoiceNumber = str(d?.number);
+
+	// 3) Check the invoice has exactly what the výdejka(y) had
+	const warnings: string[] = [];
+	if (invoiceId) {
+		try {
+			const ii = await fetchInvoiceRaw(invoiceId);
+			if (!ii) throw new Error('missing');
+			invoiceNumber = invoiceNumber || (ii.match(/<inv:invoiceHeader>[\s\S]*?<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '');
+			const got = docLines(ii, 'inv', 'invoiceItem');
+			const want = { qty: new Map<string, number>(), prices: new Map<string, number>(), total: 0 };
+			for (const v of slipData) {
+				const l = docLines(v.inner, 'vyd', 'vydejkaItem');
+				for (const [c, q] of l.qty) want.qty.set(c, (want.qty.get(c) ?? 0) + q);
+				for (const [c, p] of l.prices) want.prices.set(c, p);
+				want.total += l.total;
+			}
+			for (const [c, q] of want.qty) {
+				const g = got.qty.get(c) ?? 0;
+				if (Math.abs(g - q) > 0.001) warnings.push(`${c}: na faktuře ${g} ks, ve výdejce ${q} ks`);
+				const gp = got.prices.get(c);
+				const wp = want.prices.get(c);
+				if (gp != null && wp != null && Math.abs(gp - wp) > 0.011) warnings.push(`${c}: cena na faktuře ${gp.toFixed(2)} Kč, ve výdejce ${wp.toFixed(2)} Kč`);
+			}
+			for (const c of got.qty.keys()) if (!want.qty.has(c)) warnings.push(`${c}: je na faktuře navíc`);
+			if (Math.abs(got.total - want.total) > 1) warnings.push(`součet faktury ${got.total.toFixed(2)} Kč, výdejky ${want.total.toFixed(2)} Kč`);
+		} catch {
+			warnings.push('Fakturu se nepodařilo zkontrolovat – podívej se na ni v Pohodě.');
+		}
+	}
+	invoiceNumber = invoiceNumber || (invoiceId ? String(invoiceId) : 'OK');
+	await s.save({ invoiceId, invoiceNumber, invoiceNote: warnings.length ? '⚠ ' + warnings.join('; ') : null });
+	console.log(`[invoice] ${s.ext} → ${invoiceNumber}${warnings.length ? ' ⚠ ' + warnings.join('; ') : ''}`);
+	return { invoiceNumber, already: false, warnings };
+}
+
+/** Finished orders and POS sales of the last days with their výdejka / invoice state */
+export async function listForInvoicing(days = 45) {
+	const since = new Date(Date.now() - days * 864e5);
+	const ords = await db.query.orders.findMany({
+		where: and(eq(orders.status, 'SYNCED_TO_POHODA'), sql`coalesce(${orders.syncedAt}, ${orders.completedAt}, ${orders.createdAt}) >= ${since}`),
+		with: { items: { with: { product: true } } }
+	});
+	const sales = await db
+		.select()
+		.from(posQueue)
+		.where(and(eq(posQueue.syncedToPohoda, true), sql`${posQueue.createdAt} >= ${since}`));
+	const rows = [
+		...ords.map((o) => {
+			const lines = o.items.filter((i) => !i.removed && i.pickedQty > 0);
+			const known = lines.every((i) => i.priceOverride != null || i.priceVat != null);
+			return {
+				kind: 'order' as const,
+				id: o.id,
+				date: (o.syncedAt ?? o.completedAt ?? o.createdAt).toISOString(),
+				orderNumber: o.orderNumber,
+				customer: o.customerName,
+				vydejka: o.vydejkaNumber ?? (o.pohodaNote?.match(/^Výdejka ([^ ⚠(]+)/)?.[1] || null),
+				note: o.pohodaNote,
+				pcs: lines.reduce((s, i) => s + i.pickedQty, 0),
+				total: known ? lines.reduce((s, i) => s + (i.priceOverride ?? i.priceVat ?? 0) * i.pickedQty, 0) : null,
+				custom: lines.some((i) => i.priceOverride != null),
+				invoiceNumber: o.invoiceNumber,
+				invoiceNote: o.invoiceNote
+			};
+		}),
+		...sales.map((s) => {
+			let items: PosCheckoutItem[] = [];
+			try {
+				items = JSON.parse(s.itemsJson);
+			} catch {}
+			return {
+				kind: 'pos' as const,
+				id: s.id,
+				date: s.createdAt.toISOString(),
+				orderNumber: s.pohodaOrderNumber ?? '',
+				customer: s.customerName || 'Pokladna (Koncový zákazník)',
+				vydejka: s.vydejkaNumber,
+				note: `Pokladna · ${POS_PAY_LABEL[s.paymentMethod] ?? s.paymentMethod}${s.tier && s.tier !== 'moc' ? ' · ' + s.tier.toUpperCase() : ''}`,
+				pcs: items.reduce((a, i) => a + i.qty, 0),
+				total: s.totalWithVat,
+				custom: false,
+				invoiceNumber: s.invoiceNumber,
+				invoiceNote: s.invoiceNote
+			};
+		})
+	];
+	return rows.sort((a, b) => b.date.localeCompare(a.date));
 }
 
 /** Currency of a příjemka; null / CZK = Czech crowns */

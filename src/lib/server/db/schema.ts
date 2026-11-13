@@ -92,6 +92,15 @@ export const orders = pgTable('orders', {
 	pickedBy: varchar('picked_by', { length: 16 }),
 	/** set when the picker taps "Dokončit" – only then the order enters the Pohoda queue */
 	completedAt: timestamp('completed_at'),
+	/** výdejka made from the order (needed for the invoice) */
+	vydejkaId: integer('vydejka_id'),
+	vydejkaNumber: varchar('vydejka_number', { length: 64 }),
+	/** when the výdejka was made (list of výdejky to invoice) */
+	syncedAt: timestamp('synced_at'),
+	invoiceId: integer('invoice_id'),
+	invoiceNumber: varchar('invoice_number', { length: 64 }),
+	/** last invoice attempt: error, warning or "uncertain" (no answer) */
+	invoiceNote: text('invoice_note'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
@@ -110,7 +119,13 @@ export const orderItems = pgTable(
 		pickedQty: integer('picked_qty').notNull().default(0),
 		removed: boolean('removed').notNull().default(false),
 		/** id of the line in the Pohoda order (the výdejka links to it) */
-		pohodaItemId: integer('pohoda_item_id')
+		pohodaItemId: integer('pohoda_item_id'),
+		/** price per piece with VAT in the Pohoda order (after the line discount); null = order synced by an older version */
+		priceVat: real('price_vat'),
+		/** the order line has prices without VAT (Pohoda "payVAT" false) */
+		payVat: boolean('pay_vat'),
+		/** custom price per piece with VAT for the výdejka (null = keep the order price) */
+		priceOverride: real('price_override')
 	},
 	(t) => [index('order_items_order_idx').on(t.orderId)]
 );
@@ -132,6 +147,12 @@ export const posQueue = pgTable('pos_queue', {
 	/** set when the cashier confirms the payment (cash / card / QR) */
 	paid: boolean('paid').notNull().default(false),
 	lastError: text('last_error'),
+	vydejkaId: integer('vydejka_id'),
+	invoiceId: integer('invoice_id'),
+	invoiceNumber: varchar('invoice_number', { length: 64 }),
+	invoiceNote: text('invoice_note'),
+	/** customer picked from the address book (partners.id); null = Koncový zákazník */
+	partnerId: integer('partner_id'),
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 

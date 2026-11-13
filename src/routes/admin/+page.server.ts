@@ -23,6 +23,7 @@ import { logActivity } from '$lib/server/auth';
 import { devices } from '$lib/server/db/schema';
 import { createDeviceEnrollment, renewDeviceEnrollment } from '$lib/server/devices';
 import { askOnScan, setAskOnScan } from '$lib/server/locations';
+import { costMarkup, setCostMarkup } from '$lib/server/pricing';
 
 export const load = async ({ url }) => {
 	const davUrl = `${url.origin}/dav/`;
@@ -75,7 +76,8 @@ export const load = async ({ url }) => {
 		summary,
 		filter: { op: f.op, action: f.action, from: f.from, to: f.to },
 		actionLabels: ACTION_LABELS,
-		askLocation: await askOnScan()
+		askLocation: await askOnScan(),
+		costMarkup: await costMarkup()
 	};
 };
 
@@ -159,6 +161,16 @@ export const actions = {
 		if (!d) return fail(404, { error: 'Zařízení nenalezeno' });
 		await db.update(devices).set({ blocked: !d.blocked }).where(eq(devices.id, id));
 		return { success: d.blocked ? `${d.name} odblokováno` : `${d.name} zablokováno` };
+	},
+	costMarkup: async ({ request, locals }) => {
+		const v = parseFloat(String((await request.formData()).get('pct') ?? '').replace(',', '.'));
+		try {
+			await setCostMarkup(v);
+		} catch (e) {
+			return fail(400, { error: (e as Error).message });
+		}
+		await logActivity(null, 'settings', 'cost_markup', { pct: v, admin: Boolean(locals.isAdmin) });
+		return { success: `Nákupka + ${v} % uloženo` };
 	},
 	askLocation: async () => {
 		const on = !(await askOnScan());

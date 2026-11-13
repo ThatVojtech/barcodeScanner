@@ -5,6 +5,7 @@ export type PosAction =
 	| 'tier_silver'
 	| 'tier_gold'
 	| 'tier_plat'
+	| 'tier_nakup'
 	| 'qty_edit'
 	| 'qty_inc'
 	| 'qty_dec'
@@ -18,12 +19,13 @@ export const POS_ACTIONS: { id: PosAction; label: string; defaultKey: string }[]
 	{ id: 'tier_silver', label: 'Hladina Silver', defaultKey: '2' },
 	{ id: 'tier_gold', label: 'Hladina Gold', defaultKey: '3' },
 	{ id: 'tier_plat', label: 'Hladina Platinum', defaultKey: '4' },
+	{ id: 'tier_nakup', label: 'Nákupka + přirážka (sobě / fitko)', defaultKey: '9' },
 	{ id: 'qty_edit', label: 'Zadat množství položky', defaultKey: '*' },
 	{ id: 'qty_inc', label: 'Množství +1 ks', defaultKey: '6' },
 	{ id: 'qty_dec', label: 'Množství −1 ks', defaultKey: '7' },
 	{ id: 'item_menu', label: 'Detail / Individuální cena (⋯)', defaultKey: '5' },
 	{ id: 'pay_cash', label: 'Platba Hotově', defaultKey: '8' },
-	{ id: 'pay_qr', label: 'Platba QR / Karta', defaultKey: '9' },
+	{ id: 'pay_qr', label: 'Platba QR / Karta', defaultKey: '' },
 	{ id: 'search_focus', label: 'Hledat produkt ručně', defaultKey: '#' }
 ];
 
@@ -38,7 +40,13 @@ function loadMap(): Record<PosAction, string> {
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
 		if (!raw) return defaultMap();
-		return { ...defaultMap(), ...JSON.parse(raw) };
+		const saved = JSON.parse(raw);
+		// key 9 moved from "Platba QR" (same as 8) to the new "Nákupka" level
+		if (!('tier_nakup' in saved)) {
+			if (saved.pay_qr === '9') saved.pay_qr = '';
+			saved.tier_nakup = Object.values(saved).includes('9') ? '' : '9';
+		}
+		return { ...defaultMap(), ...saved };
 	} catch {
 		return defaultMap();
 	}

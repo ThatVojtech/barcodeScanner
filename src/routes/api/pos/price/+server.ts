@@ -4,6 +4,7 @@ import { resolveBarcode } from '$lib/server/wms';
 import { db } from '$lib/server/db';
 import { products, shopItems } from '$lib/server/db/schema';
 import { fetchB2b, getB2b, normalizeB2b, storeB2b, type B2bTiers } from '$lib/server/catalog';
+import { costMarkup, costPriceWithVat } from '$lib/server/pricing';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -70,6 +71,9 @@ export const GET = async ({ url }) => {
 			label: t?.label || label
 		});
 		const hasImage = Boolean(shop?.imageUrl || tiers?.thumbnail);
+		// "Nákupka" level (key 9): purchase price of the last receipt + VAT + markup; 0 = card has no purchase price
+		const markup = await costMarkup();
+		const nakupVat = prod ? costPriceWithVat({ purchasingPrice: prod.purchasingPrice, vatRate }, markup) : 0;
 
 		return json({
 			ok: true,
@@ -95,7 +99,8 @@ export const GET = async ({ url }) => {
 				standard: { with_vat: tiers?.standard.with_vat || 0, without_vat: tiers?.standard.without_vat || 0, label: tiers?.standard.label || 'Standard' },
 				silver: tier(tiers?.silver, 'Silver'),
 				gold: tier(tiers?.gold, 'Gold'),
-				plat: tier(tiers?.plat, 'Platinum')
+				plat: tier(tiers?.plat, 'Platinum'),
+				nakup: { with_vat: nakupVat, without_vat: Math.round((nakupVat / vatMult) * 100) / 100, label: `Nákupka + ${markup} %` }
 			}
 		});
 	} catch (e) {
