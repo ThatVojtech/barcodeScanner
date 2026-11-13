@@ -28,7 +28,7 @@
 	type Series = { ids: string; label: string };
 	let choose = $state<{ key: string; series: string; suggested: string; reason: string; loading: boolean; list: Series[] } | null>(null);
 	const FALLBACK: Series[] = [
-		{ ids: '265', label: 'Pokladna' },
+		{ ids: '265', label: 'Pokladna / terminál Comgate' },
 		{ ids: '266', label: 'Maloobchod (objednávky)' },
 		{ ids: '267', label: 'Zahraniční velkoobchod s DIČ' },
 		{ ids: '268', label: 'Zahraniční bez DIČ' },

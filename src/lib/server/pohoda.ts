@@ -1382,7 +1382,7 @@ export type InvoiceSource = { kind: 'order' | 'pos'; id: number };
 
 /** Number series of issued invoices (Pohoda prefix → meaning) */
 export const INVOICE_SERIES = [
-	{ ids: '265', label: 'Pokladna' },
+	{ ids: '265', label: 'Pokladna / terminál Comgate' },
 	{ ids: '266', label: 'Maloobchod (objednávky)' },
 	{ ids: '267', label: 'Zahraniční velkoobchod s DIČ' },
 	{ ids: '268', label: 'Zahraniční bez DIČ' },
@@ -1399,6 +1399,9 @@ export async function suggestInvoiceSeries(src: InvoiceSource): Promise<{ series
 	if (src.kind === 'pos') return { series: '265', reason: 'prodej na pokladně' };
 	const [o] = await db.select().from(orders).where(eq(orders.id, src.id)).limit(1);
 	if (!o) throw new Error('Objednávka nenalezena');
+	// paid by card on the Comgate terminal at the counter → 265 ("terminál Comgate")
+	const card = await cardPaymentForOrder(o.id);
+	if (card?.status === 'PAID') return { series: '265', reason: `zaplaceno kartou na prodejně (Comgate ${card.transId})` };
 	const inner = await fetchPohodaOrderRaw(o.pohodaOrderId);
 	const pi = inner?.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
 	const addr = pi.match(/<typ:address>([\s\S]*?)<\/typ:address>/)?.[1] ?? pi;
