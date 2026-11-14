@@ -13,6 +13,8 @@
 	import LearnModal from '$lib/components/LearnModal.svelte';
 	import { askIfNoLocation } from '$lib/askLocation.svelte';
 	import ProductFinder, { type PickedProduct } from '$lib/components/ProductFinder.svelte';
+	import { parseGs1, showRaw, type Gs1 } from '$lib/gs1';
+	import { eanProblem } from '$lib/ean';
 
 	type Line = {
 		productId: number;
@@ -56,6 +58,14 @@
 	let netState = $state<'ok' | 'offline' | 'login'>('ok');
 	let selectedCode = $state('');
 	let lastMsg = $state('');
+	/** TEST: codes that aren't a plain EAN (GS1 DataMatrix / GS1-128 / QR) – what they contain; nothing is stored */
+	type CodeTest = { n: number; raw: string; g: Gs1 | null; result: string };
+	let codeTests = $state<CodeTest[]>([]);
+	let codeTestN = 0;
+	const setRes = (n: number, msg: string) => {
+		const x = codeTests.find((c) => c.n === n);
+		if (x) x.result = msg;
+	};
 	let doneBanner = $state('');
 	let busy = $state(false);
 	let confirmAction = $state<'finish' | 'cancel' | null>(null);
@@ -404,6 +414,35 @@
 			error('Nejdřív otevři nebo založ příjemku');
 			return;
 		}
+		const g = parseGs1(code);
+		if (g || eanProblem(code)) {
+			const t: CodeTest = { n: ++codeTestN, raw: showRaw(code), g, result: '' };
+			codeTests = [t, ...codeTests].slice(0, 8);
+			const ean = g?.ean ?? g?.gtin;
+			if (!ean) {
+				buzz();
+				setRes(t.n, g ? 'Kód nemá EAN produktu (01) – do příjemky nic nepřidáno' : 'Není to EAN ani GS1 – do příjemky nic nepřidáno');
+				return;
+			}
+			try {
+				for (const c of [...new Set([g!.ean, g!.gtin].filter(Boolean) as string[])]) {
+					const r = await (await fetch(`/api/barcodes/${encodeURIComponent(c)}`)).json();
+					if (r.found) {
+						const mult = r.barcode?.multiplier ?? 1;
+						addLine(r.product, mult, mult);
+						setRes(t.n, `✔ EAN ${c} = ${r.product.name} → +${mult} ks do příjemky`);
+						askIfNoLocation(r.product, mult);
+						return;
+					}
+				}
+				buzz();
+				setRes(t.n, `EAN ${ean} neznám – přiřaď ho k produktu`);
+				learningBarcode = ean;
+			} catch (e) {
+				error('Server nedostupný – pípnutí se neuložilo, zkus znovu');
+			}
+			return;
+		}
 		try {
 			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(code)}`)).json();
 			if (!r.found) {
@@ -714,6 +753,35 @@
 				{#if lastMsg}
 					<div class="rounded bg-gray-900 px-2 py-1 text-[11px] break-words text-emerald-300">
 						{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
+					</div>
+				{/if}
+				{#if codeTests.length}
+					<div class="max-h-[40dvh] overflow-y-auto rounded-lg border border-fuchsia-600/60 bg-fuchsia-950/40 p-1.5 text-[11px]">
+						<div class="mb-1 flex items-center gap-2">
+							<span class="flex-1 font-black text-fuchsia-300">🧪 TEST – co obsahuje kód (nic se z toho neukládá)</span>
+							<button type="button" class="rounded bg-black/40 px-2 py-0.5 font-black" onclick={() => (codeTests = [])}>✕</button>
+						</div>
+						{#each codeTests as t (t.n)}
+							<div class="mb-1 rounded bg-black/40 p-1.5 last:mb-0">
+								<div class="font-mono break-all text-gray-400">{t.raw}</div>
+								{#if t.g}
+									<div class="mt-0.5 font-bold text-fuchsia-200">
+										GS1 {t.g.hadSeparator ? 's oddělovačem' : 'bez oddělovače'}{t.g.guessed ? ' – hranice polí odhadnuta (?)' : ''}
+									</div>
+									{#each t.g.fields as f, i (i)}
+										<div class="flex gap-1.5">
+											<span class="w-9 shrink-0 font-mono text-gray-500">({f.ai})</span>
+											<span class="text-gray-300">{f.name}:</span>
+											<b class="min-w-0 break-all text-white">{f.text}{f.guessed ? ' ?' : ''}</b>
+										</div>
+									{/each}
+									{#if t.g.rest}<div class="text-amber-300">Nerozluštěno: <span class="font-mono break-all">{t.g.rest}</span></div>{/if}
+								{:else}
+									<div class="mt-0.5 font-bold text-amber-300">Není GS1 – obyčejný text / QR / odkaz</div>
+								{/if}
+								{#if t.result}<div class="mt-0.5 font-bold {t.result.startsWith('✔') ? 'text-emerald-300' : 'text-amber-300'}">{t.result}</div>{/if}
+							</div>
+						{/each}
 					</div>
 				{/if}
 			{/if}

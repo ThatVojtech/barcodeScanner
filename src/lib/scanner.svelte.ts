@@ -36,6 +36,8 @@ export function useBarcodeScanner(opts: Opts) {
 			if (ui.alert || ui.locked || ((ui.overlay || ask.value) && !opts.overlay) || (opts.enabled && !opts.enabled())) return;
 			if (typing(e.target)) return; // user typing manually -> leave it alone
 			if (IGNORED_KEYS.has(e.key)) return;
+			// GS1 group separator (ASCII 29) – keyboard wedges usually type it as Ctrl+]
+			const gs = e.ctrlKey && (e.key === ']' || e.code === 'BracketRight');
 
 			const now = performance.now();
 			const fast = now - last < maxInterval;
@@ -51,7 +53,7 @@ export function useBarcodeScanner(opts: Opts) {
 				return;
 			}
 			// Function / navigation keys (F1..F12, Backspace, etc.) are never part of an EAN barcode
-			if (e.key.length > 1) {
+			if (e.key.length > 1 && !gs) {
 				clearTimeout(timer);
 				buf = '';
 				e.preventDefault();
@@ -60,7 +62,7 @@ export function useBarcodeScanner(opts: Opts) {
 			}
 			e.preventDefault();
 			if (!fast) buf = '';
-			buf += e.key;
+			buf += gs ? '\u001d' : e.key;
 			clearTimeout(timer);
 			// if nothing follows quickly, it was a manual key press
 			timer = setTimeout(() => {
