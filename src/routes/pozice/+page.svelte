@@ -185,6 +185,7 @@
 	<div class="flex items-center gap-2">
 		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
 		<div class="min-w-0 flex-1 text-base font-black">📍 Mapa skladu</div>
+		<a href="/pozice/bez-pozice" class="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-black text-black">❓ Bez pozice</a>
 		<button type="button" class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-black" onclick={() => (legend = !legend)}>🎨 Značky</button>
 	</div>
 

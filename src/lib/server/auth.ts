@@ -60,12 +60,16 @@ export async function loginWithPin(pin: string) {
 	return { token, operator: { id: op.id, name: op.name, code: op.code, canBank: op.canBank } as Operator };
 }
 
+/** ADMIN_PASSWORD, or a second one in ADMIN_PASSWORD_2 */
 export function adminPasswordMatches(password: string) {
-	const expected = env.ADMIN_PASSWORD ?? '';
-	if (!expected) return false;
 	const a = Buffer.from(password);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
+	let match = false;
+	for (const expected of [env.ADMIN_PASSWORD, env.ADMIN_PASSWORD_2]) {
+		if (!expected) continue;
+		const b = Buffer.from(expected);
+		if (a.length === b.length && timingSafeEqual(a, b)) match = true;
+	}
+	return match;
 }
 
 export const createAdminSession = () => createSession(null, true);

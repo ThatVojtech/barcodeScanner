@@ -7,7 +7,7 @@
  */
 import { eq } from 'drizzle-orm';
 import { db } from './db';
-import { productBarcodes, products, shopItems } from './db/schema';
+import { productBarcodes, productLocations, products, shopItems } from './db/schema';
 
 type Row = {
 	id: number;
@@ -231,5 +231,74 @@ export async function groupVariants(groupId: string): Promise<{ name: string; va
 	return {
 		name: members[0]?.groupName ?? '',
 		variants: members.map((r) => ({ ...flat(r), label: r.variantLabel || r.name, thumbCode: r.hasImage ? r.code : null }))
+	};
+}
+
+// ---------- products without a warehouse position (map → "Bez pozice")
+
+export type UnplacedEntry =
+	| { kind: 'group'; groupId: string; name: string; count: number; stock: number; thumbCode: string | null }
+	| { kind: 'product'; id: number; code: string; name: string; stockQuantity: number; thumbCode: string | null };
+
+async function unplacedRows(onlyStock: boolean) {
+	const placed = new Set(
+		(await db.selectDistinct({ id: productLocations.productId }).from(productLocations)).map((r) => r.id)
+	);
+	return (await loadRows()).filter((r) => !placed.has(r.id) && (!onlyStock || r.stockQuantity > 0));
+}
+
+/**
+ * Products that aren't on any position yet, flavours folded into their product (only the flavours
+ * without a position count). Most stock first; with a search the best match first.
+ */
+export async function unplacedGrouped(q: string, onlyStock: boolean, limit = 150) {
+	const rows = await unplacedRows(onlyStock);
+	const tokens = normalize(q).split(' ').filter(Boolean);
+	const scored = tokens.length
+		? rows.map((r) => ({ r, s: score(r, tokens) })).filter((m): m is { r: Row; s: number } => m.s !== null)
+		: rows.map((r) => ({ r, s: 0 }));
+	const members = new Map<string, Row[]>();
+	for (const r of rows) if (r.groupId) members.set(r.groupId, [...(members.get(r.groupId) ?? []), r]);
+	const best = new Map<string, number>();
+	const entries: { e: UnplacedEntry; s: number }[] = [];
+	for (const { r, s } of scored) {
+		const m = r.groupId ? members.get(r.groupId) : undefined;
+		if (r.groupId && m && m.length > 1) {
+			if (best.has(r.groupId)) {
+				best.set(r.groupId, Math.max(best.get(r.groupId)!, s));
+				continue;
+			}
+			best.set(r.groupId, s);
+			entries.push({
+				e: {
+					kind: 'group',
+					groupId: r.groupId,
+					name: r.groupName || r.name,
+					count: m.length,
+					stock: m.reduce((a, x) => a + x.stockQuantity, 0),
+					thumbCode: m.find((x) => x.hasImage)?.code ?? null
+				},
+				s
+			});
+		} else entries.push({ e: { kind: 'product', ...flat(r), thumbCode: r.hasImage ? r.code : null }, s });
+	}
+	for (const x of entries) if (x.e.kind === 'group') x.s = best.get(x.e.groupId) ?? x.s;
+	const stockOf = (e: UnplacedEntry) => (e.kind === 'group' ? e.stock : e.stockQuantity);
+	entries.sort((a, b) => b.s - a.s || stockOf(b.e) - stockOf(a.e) || a.e.name.localeCompare(b.e.name, 'cs'));
+	return {
+		entries: entries.slice(0, limit).map((x) => x.e),
+		more: Math.max(0, entries.length - limit),
+		products: rows.length,
+		inStock: onlyStock ? rows.length : rows.filter((r) => r.stockQuantity > 0).length
+	};
+}
+
+/** Flavours of one product that have no position yet (most stock first) */
+export async function unplacedVariants(groupId: string, onlyStock: boolean): Promise<{ name: string; variants: Variant[] }> {
+	const m = (await unplacedRows(onlyStock)).filter((r) => r.groupId === groupId);
+	m.sort((a, b) => b.stockQuantity - a.stockQuantity || (a.variantLabel || a.name).localeCompare(b.variantLabel || b.name, 'cs'));
+	return {
+		name: m[0]?.groupName ?? '',
+		variants: m.map((r) => ({ ...flat(r), label: r.variantLabel || r.name, thumbCode: r.hasImage ? r.code : null }))
 	};
 }
