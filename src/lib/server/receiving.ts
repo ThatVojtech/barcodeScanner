@@ -21,7 +21,9 @@ export type DraftOp =
 	| { opId: string; type: 'set'; productId: number; code?: string; name?: string; qty: number }
 	| { opId: string; type: 'meta'; partnerName?: string; note?: string | null }
 	/** new order of the lines (product codes, first = first on the příjemka); lines not listed go after */
-	| { opId: string; type: 'order'; codes: string[] };
+	| { opId: string; type: 'order'; codes: string[] }
+	/** expiry of a line ('YYYY-MM' / 'YYYY-MM-DD', '-' = none, null = unknown) and batch; batch undefined = keep */
+	| { opId: string; type: 'expiry'; productId: number; expiry: string | null; batch?: string | null };
 
 export class DraftError extends Error {
 	constructor(
@@ -120,6 +122,18 @@ export async function applyOps(draftId: number, ops: DraftOp[], op: Operator | n
 				for (let i = 0; i < order.length; i++) {
 					await tx.update(receivingDraftItems).set({ position: i + 1 }).where(eq(receivingDraftItems.id, order[i].id));
 				}
+				continue;
+			}
+
+			if (o.type === 'expiry') {
+				const e = o.expiry == null ? null : String(o.expiry);
+				if (e !== null && e !== '-' && !/^20\d\d-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(e)) continue;
+				const set: Partial<typeof receivingDraftItems.$inferInsert> = { expiry: e, lastBy: by, updatedAt: new Date() };
+				if (o.batch !== undefined) set.batch = o.batch ? String(o.batch).trim().slice(0, 40) || null : null;
+				await tx
+					.update(receivingDraftItems)
+					.set(set)
+					.where(and(eq(receivingDraftItems.draftId, draftId), eq(receivingDraftItems.productId, int(o.productId, 0))));
 				continue;
 			}
 

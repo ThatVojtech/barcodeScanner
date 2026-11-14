@@ -13,7 +13,7 @@
 	import LearnModal from '$lib/components/LearnModal.svelte';
 	import { askIfNoLocation } from '$lib/askLocation.svelte';
 	import ProductFinder, { type PickedProduct } from '$lib/components/ProductFinder.svelte';
-	import { parseGs1, showRaw, type Gs1 } from '$lib/gs1';
+	import { expiryText, gs1Expiry, parseExpiryText, parseGs1, parseTypedExpiry, showRaw, type Gs1 } from '$lib/gs1';
 	import { eanProblem } from '$lib/ean';
 
 	type Line = {
@@ -23,6 +23,9 @@
 		qty: number;
 		lastMultiplier: number;
 		lastBy: string | null;
+		/** 'YYYY-MM' / 'YYYY-MM-DD', '-' = product has none, null = not entered */
+		expiry?: string | null;
+		batch?: string | null;
 		pending?: boolean;
 	};
 	type Draft = { id: number; partnerName: string; note: string | null; status: string; createdBy: string | null };
@@ -39,7 +42,8 @@
 		| { opId: string; type: 'add'; productId: number; code: string; name: string; qty: number; multiplier: number }
 		| { opId: string; type: 'set'; productId: number; code: string; name: string; qty: number }
 		| { opId: string; type: 'meta'; partnerName?: string; note?: string | null }
-		| { opId: string; type: 'order'; codes: string[] };
+		| { opId: string; type: 'order'; codes: string[] }
+		| { opId: string; type: 'expiry'; productId: number; code: string; expiry: string | null; batch?: string | null };
 	type Partner = { id: number; name: string; ico?: string | null; city?: string | null; fromPohoda?: boolean };
 
 	const OLD_DRAFT_KEY = 'wms_receiving_draft_v1'; // single-scanner draft of older versions
@@ -66,6 +70,54 @@
 		const x = codeTests.find((c) => c.n === n);
 		if (x) x.result = msg;
 	};
+	/** expiry window for one line (typed on the keypad, or a label scanned into the box) */
+	let expiryCode = $state('');
+	let expiryInput = $state('');
+	let batchInput = $state('');
+	let expiryErr = $state('');
+	/** "Dokončit" with lines that have no expiry */
+	let missingOpen = $state(false);
+
+	/** Sets the expiry (and batch) of a line; returns a message for the screen */
+	function setExpiry(code: string, expiry: string | null, batch?: string | null): string {
+		const l = lines.find((x) => x.code === code);
+		if (!l) return 'Řádek nenalezen';
+		const before = l.expiry;
+		queue({ opId: newOpId(), type: 'expiry', productId: l.productId, code, expiry, batch });
+		const what = expiry ? `⏳ ${expiryText(expiry)}${batch ? ` · šarže ${batch}` : ''}` : 'expirace smazána';
+		const msg = `${what} → ${l.name}${before && expiry && before !== expiry && before !== '-' ? ` (⚠ přepsáno z ${expiryText(before)})` : ''}`;
+		lastMsg = msg;
+		return msg;
+	}
+	function openExpiry(code: string) {
+		const l = lines.find((x) => x.code === code);
+		if (!l) return;
+		selectedCode = code;
+		expiryCode = code;
+		expiryInput = '';
+		batchInput = l.batch ?? '';
+		expiryErr = '';
+	}
+	function saveExpiry(e?: Event) {
+		e?.preventDefault();
+		const v = expiryInput.trim();
+		const typed = parseTypedExpiry(v);
+		const label = typed ? null : parseExpiryText(v);
+		const exp = typed ?? label?.expiry ?? null;
+		if (!exp) {
+			expiryErr = v ? `„${v}“ není datum – napiš třeba 0327 (= 03/2027)` : 'Napiš datum, nebo dej „Bez expirace“';
+			buzz();
+			return;
+		}
+		const batch = label?.batch ?? (batchInput.trim() || null);
+		setExpiry(expiryCode, exp, batch);
+		ok();
+		expiryCode = '';
+	}
+	function tryFinish() {
+		if (lines.some((l) => !l.expiry)) missingOpen = true;
+		else openFinish();
+	}
 	let doneBanner = $state('');
 	let busy = $state(false);
 	let confirmAction = $state<'finish' | 'cancel' | null>(null);
@@ -111,6 +163,14 @@
 				continue;
 			}
 			const cur = map.get(o.code);
+			if (o.type === 'expiry') {
+				if (cur) {
+					cur.expiry = o.expiry;
+					if (o.batch !== undefined) cur.batch = o.batch;
+					cur.pending = true;
+				}
+				continue;
+			}
 			if (o.type === 'add') {
 				if (cur) {
 					cur.qty += o.qty;
@@ -420,8 +480,21 @@
 			codeTests = [t, ...codeTests].slice(0, 8);
 			const ean = g?.ean ?? g?.gtin;
 			if (!ean) {
-				buzz();
-				setRes(t.n, g ? 'Kód nemá EAN produktu (01) – do příjemky nic nepřidáno' : 'Není to EAN ani GS1 – do příjemky nic nepřidáno');
+				// a label with only a date (manufacturer's text, or GS1 without a product): goes to the last scanned line
+				const txt = g ? null : parseExpiryText(code);
+				const exp = g ? gs1Expiry(g) : (txt?.expiry ?? null);
+				const batch = g ? g.batch : (txt?.batch ?? null);
+				const line = lines.find((l) => l.code === selectedCode);
+				if (exp && line) {
+					ok();
+					setRes(t.n, '✔ ' + setExpiry(line.code, exp, batch));
+				} else if (exp) {
+					buzz();
+					setRes(t.n, `Rozpoznáno ⏳ ${expiryText(exp)}${batch ? ` · šarže ${batch}` : ''} – nejdřív pípni EAN produktu, pak tenhle kód`);
+				} else {
+					buzz();
+					setRes(t.n, g ? 'Kód nemá EAN produktu (01) ani datum – do příjemky nic nepřidáno' : 'Není to EAN, GS1 ani datum – do příjemky nic nepřidáno');
+				}
 				return;
 			}
 			try {
@@ -430,7 +503,10 @@
 					if (r.found) {
 						const mult = r.barcode?.multiplier ?? 1;
 						addLine(r.product, mult, mult);
-						setRes(t.n, `✔ EAN ${c} = ${r.product.name} → +${mult} ks do příjemky`);
+						const exp = gs1Expiry(g!);
+						const line = lines.find((l) => l.productId === r.product.id);
+						const expMsg = exp && line && (line.expiry !== exp || (g!.batch && line.batch !== g!.batch)) ? ' · ' + setExpiry(line.code, exp, g!.batch) : '';
+						setRes(t.n, `✔ EAN ${c} = ${r.product.name} → +${mult} ks do příjemky${expMsg}`);
 						askIfNoLocation(r.product, mult);
 						return;
 					}
@@ -609,7 +685,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => scanOrAdd(c),
-		enabled: () => !showPartnerPicker && !qtyModalCode && !learningBarcode && !confirmAction,
+		enabled: () => !showPartnerPicker && !qtyModalCode && !learningBarcode && !confirmAction && !expiryCode && !missingOpen,
 		onKey: (k) => {
 			if (k === '*' && selectedCode) openQtyModal(selectedCode);
 			else if (k === '0') {
@@ -758,7 +834,7 @@
 				{#if codeTests.length}
 					<div class="max-h-[40dvh] overflow-y-auto rounded-lg border border-fuchsia-600/60 bg-fuchsia-950/40 p-1.5 text-[11px]">
 						<div class="mb-1 flex items-center gap-2">
-							<span class="flex-1 font-black text-fuchsia-300">🧪 TEST – co obsahuje kód (nic se z toho neukládá)</span>
+							<span class="flex-1 font-black text-fuchsia-300">🧪 Co obsahuje kód (test)</span>
 							<button type="button" class="rounded bg-black/40 px-2 py-0.5 font-black" onclick={() => (codeTests = [])}>✕</button>
 						</div>
 						{#each codeTests as t (t.n)}
@@ -777,7 +853,7 @@
 									{/each}
 									{#if t.g.rest}<div class="text-amber-300">Nerozluštěno: <span class="font-mono break-all">{t.g.rest}</span></div>{/if}
 								{:else}
-									<div class="mt-0.5 font-bold text-amber-300">Není GS1 – obyčejný text / QR / odkaz</div>
+									<div class="mt-0.5 font-bold text-amber-300">Není GS1 – text štítku / QR / odkaz</div>
 								{/if}
 								{#if t.result}<div class="mt-0.5 font-bold {t.result.startsWith('✔') ? 'text-emerald-300' : 'text-amber-300'}">{t.result}</div>{/if}
 							</div>
@@ -832,6 +908,17 @@
 								{/if}
 							</div>
 						</button>
+						<button
+							type="button"
+							class="shrink-0 rounded px-1.5 py-1 text-[10px] leading-tight font-black {it.expiry === '-'
+								? 'bg-gray-800 text-gray-400'
+								: it.expiry
+									? 'bg-emerald-900 text-emerald-200'
+									: 'bg-red-900/70 text-red-200'}"
+							onclick={() => openExpiry(it.code)}
+						>
+							{#if it.expiry === '-'}bez exp.{:else if it.expiry}⏳ {expiryText(it.expiry)}{#if it.batch}<br /><span class="font-mono font-normal">{it.batch.slice(0, 12)}</span>{/if}{:else}⏳ expirace?{/if}
+						</button>
 
 						<div class="flex shrink-0 items-center gap-0.5">
 							<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, -1)}>−</button>
@@ -870,7 +957,7 @@
 							type="button"
 							class="btn bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40"
 							disabled={lines.length === 0 || busy}
-							onclick={openFinish}
+							onclick={tryFinish}
 						>
 							✔ Dokončit
 						</button>
@@ -1049,4 +1136,86 @@
 			scanOrAdd(c);
 		}}
 	/>
+{/if}
+
+{#if expiryCode}
+	{@const l = lines.find((x) => x.code === expiryCode)}
+	<div class="fixed inset-0 z-40 flex flex-col justify-end bg-black/80 p-2">
+		<form class="flex flex-col gap-2 rounded-xl border border-emerald-600/60 bg-gray-900 p-3" onsubmit={saveExpiry}>
+			<div class="text-base font-black text-emerald-300">⏳ Datum spotřeby</div>
+			<div class="text-sm font-bold">{l?.name}</div>
+			{#if l?.expiry}<div class="text-xs text-gray-400">Teď: <b class="text-white">{expiryText(l.expiry)}</b>{l.batch ? ` · šarže ${l.batch}` : ''}</div>{/if}
+			<!-- svelte-ignore a11y_autofocus -->
+			<input
+				class="inp text-center font-mono text-2xl font-black"
+				inputmode="numeric"
+				autocomplete="off"
+				placeholder="0327"
+				autofocus
+				bind:value={expiryInput}
+			/>
+			<div class="text-[11px] text-gray-400">
+				<b>0327</b> = 03/2027 · <b>310327</b> = 31. 3. 2027 · nebo pípni štítek s datem (např. 03.2027/LOT…)
+			</div>
+			<input class="inp text-sm" autocomplete="off" placeholder="Šarže / LOT (nepovinné)" bind:value={batchInput} />
+			{#if expiryErr}<div class="text-sm font-bold text-red-400">{expiryErr}</div>{/if}
+			<button type="submit" class="btn bg-emerald-600 py-2.5 text-base font-black text-white">✔ Uložit</button>
+			<div class="flex gap-1.5">
+				<button
+					type="button"
+					class="btn flex-1 bg-gray-800 text-sm"
+					onclick={() => {
+						setExpiry(expiryCode, '-', null);
+						expiryCode = '';
+						ok();
+					}}>Bez expirace</button
+				>
+				{#if l?.expiry}
+					<button
+						type="button"
+						class="btn flex-1 bg-gray-800 text-sm text-red-300"
+						onclick={() => {
+							setExpiry(expiryCode, null, null);
+							expiryCode = '';
+						}}>Smazat</button
+					>
+				{/if}
+				<button type="button" class="btn flex-1 bg-gray-800 text-sm text-gray-400" onclick={() => (expiryCode = '')}>Zrušit</button>
+			</div>
+		</form>
+	</div>
+{/if}
+
+{#if missingOpen}
+	{@const miss = lines.filter((x) => !x.expiry)}
+	<div class="fixed inset-0 z-40 flex flex-col justify-end bg-black/80 p-2">
+		<div class="flex max-h-[85dvh] flex-col gap-2 rounded-xl border border-amber-500/60 bg-gray-900 p-3">
+			<div class="text-base font-black text-amber-300">⏳ U {miss.length} {miss.length === 1 ? 'položky' : 'položek'} chybí expirace</div>
+			<div class="flex min-h-0 flex-col gap-1 overflow-y-auto">
+				{#each miss as m (m.code)}
+					<button
+						type="button"
+						class="flex items-center gap-2 rounded-lg bg-black/40 px-2.5 py-2 text-left"
+						onclick={() => {
+							missingOpen = false;
+							openExpiry(m.code);
+						}}
+					>
+						<span class="min-w-0 flex-1 text-xs font-bold">{m.name}</span>
+						<span class="shrink-0 text-xs font-black text-emerald-300">zadat →</span>
+					</button>
+				{/each}
+			</div>
+			<div class="text-[11px] text-gray-400">Zboží, které expiraci nemá (šejkry, oblečení…), označ „Bez expirace“.</div>
+			<button
+				type="button"
+				class="btn bg-gray-800 py-2 text-sm font-black"
+				onclick={() => {
+					missingOpen = false;
+					openFinish();
+				}}>Dokončit i bez nich</button
+			>
+			<button type="button" class="btn bg-gray-800 py-2 text-sm text-gray-400" onclick={() => (missingOpen = false)}>Zpět</button>
+		</div>
+	</div>
 {/if}

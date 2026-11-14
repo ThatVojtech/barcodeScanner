@@ -325,6 +325,10 @@ export const receivingDraftItems = pgTable(
 		vatRate: integer('vat_rate').notNull().default(12),
 		/** name of the operator who changed the line last */
 		lastBy: text('last_by'),
+		/** expiry of this delivery: 'YYYY-MM' or 'YYYY-MM-DD'; '-' = the product has none. Only in the WMS, not sent to Pohoda */
+		expiry: varchar('expiry', { length: 10 }),
+		/** batch / LOT from the label */
+		batch: varchar('batch', { length: 40 }),
 		createdAt: timestamp('created_at').notNull().defaultNow(),
 		updatedAt: timestamp('updated_at').notNull().defaultNow()
 	},
