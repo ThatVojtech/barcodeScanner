@@ -515,7 +515,18 @@
 			el.removeEventListener('pointerdown', onDown);
 			el.removeEventListener('pointerup', onUp);
 			controls.dispose();
+			// free GPU memory and the WebGL context itself – the scanner's WebView allows only a few
+			// contexts, every "Kde je zboží?" window opens a new map
+			scene.traverse((o: any) => {
+				o.geometry?.dispose?.();
+				const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+				for (const m of ms) {
+					m.map?.dispose?.();
+					m.dispose?.();
+				}
+			});
 			renderer.dispose();
+			renderer.forceContextLoss();
 			el.remove();
 		};
 	}

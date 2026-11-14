@@ -1,5 +1,6 @@
 import { ensureDb } from '$lib/server/db';
-import { json, redirect, type Handle } from '@sveltejs/kit';
+import { json, redirect, type Handle, type HandleServerError } from '@sveltejs/kit';
+import { logError } from '$lib/server/errorlog';
 import { ADMIN_COOKIE, OPERATOR_COOKIE, getSession, purgeExpiredSessions } from '$lib/server/auth';
 
 import { startBackupSchedule } from '$lib/server/backup';
@@ -50,10 +51,15 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Every write on the PDA API must come from a logged-in operator
 	const isWrite = event.request.method !== 'GET' && event.request.method !== 'HEAD';
-	const loginFree = path.startsWith('/api/auth/') || path.startsWith('/api/device/') || path.startsWith('/api/print-agent/');
+	const loginFree = path === '/api/client-error' || path.startsWith('/api/auth/') || path.startsWith('/api/device/') || path.startsWith('/api/print-agent/');
 	if (isWrite && path.startsWith('/api/') && !loginFree && !event.locals.operator) {
 		return json({ ok: false, needLogin: true, error: 'Nepřihlášen – zadej PIN' }, { status: 401 });
 	}
 
 	return resolve(event);
+};
+
+/** server errors (500) go to errors.log in the app folder – the launchd service has no console */
+export const handleError: HandleServerError = ({ error, event, status, message }) => {
+	if (status !== 404) logError('server', event.url.pathname + event.url.search, error, { status, message });
 };

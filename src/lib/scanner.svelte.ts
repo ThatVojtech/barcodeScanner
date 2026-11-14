@@ -1,4 +1,5 @@
 import { ui } from './feedback.svelte';
+import { ask } from './askLocation.svelte';
 
 type Opts = {
 	/** Called with full barcode (fast key sequence terminated by Enter) */
@@ -32,7 +33,7 @@ export function useBarcodeScanner(opts: Opts) {
 			t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 
 		const handler = (e: KeyboardEvent) => {
-			if (ui.alert || ui.locked || (ui.overlay && !opts.overlay) || (opts.enabled && !opts.enabled())) return;
+			if (ui.alert || ui.locked || ((ui.overlay || ask.value) && !opts.overlay) || (opts.enabled && !opts.enabled())) return;
 			if (typing(e.target)) return; // user typing manually -> leave it alone
 			if (IGNORED_KEYS.has(e.key)) return;
 

@@ -7,6 +7,7 @@
 	import GymMember from '$lib/components/GymMember.svelte';
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
 	import { ask, closeAsk } from '$lib/askLocation.svelte';
+	import { reportError } from '$lib/clientErrors';
 	let { children } = $props();
 
 	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
@@ -50,6 +51,18 @@
 		return () => {
 			clearInterval(id);
 			document.removeEventListener('visibilitychange', onVis);
+		};
+	});
+
+	// errors outside page rendering (buttons, scans, map) go to the server log too
+	onMount(() => {
+		const onErr = (e: ErrorEvent) => reportError('error', e.error ?? e.message);
+		const onRej = (e: PromiseRejectionEvent) => reportError('promise', e.reason);
+		window.addEventListener('error', onErr);
+		window.addEventListener('unhandledrejection', onRej);
+		return () => {
+			window.removeEventListener('error', onErr);
+			window.removeEventListener('unhandledrejection', onRej);
 		};
 	});
 

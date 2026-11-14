@@ -3,13 +3,16 @@
 	 * Warehouse map. Scan a position QR (or tap the map) -> it lights up and its products are listed.
 	 * "Nahrávat produkty sem" = loading mode: every scanned product is put on that position
 	 * (box EAN = box, single EAN = single packages); already there -> green notice; somewhere else ->
-	 * asks whether to move it. Outside loading mode a scanned product shows where it is.
+	 * asks whether to move it; an unknown EAN asks right here which product it is (search by product →
+	 * flavour) and then puts it here. "Nahráno teď" lists what was loaded in this round.
+	 * Outside loading mode a scanned product shows where it is; a scanned position lists what's there.
 	 */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import WarehouseMap from '$lib/components/WarehouseMap.svelte';
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
+	import LearnModal from '$lib/components/LearnModal.svelte';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import { getLocation, parseLocation } from '$lib/warehouse/layout';
@@ -29,6 +32,13 @@
 	// the scanned product already has a position somewhere else
 	let conflict = $state<{ barcode: string; product: { id: number; code: string; name: string }; unit: 'kus' | 'krabice'; pack: number; elsewhere: any[] } | null>(null);
 	const unitText = (u: string) => (u === 'krabice' ? '📦 krabice' : '🧴 kusy');
+	/** unknown EAN scanned while loading: which product is it? */
+	let learning = $state('');
+	/** what was loaded into the active position in this round (newest first) */
+	type Done = { n: number; name: string; unit: string; what: 'new' | 'here' | 'moved'; from?: string };
+	let session = $state<Done[]>([]);
+	let doneN = 0;
+	const logDone = (d: Omit<Done, 'n'>) => (session = [{ ...d, n: ++doneN }, ...session].slice(0, 50));
 
 	const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
 	const usedBrands = $derived([...new Set(items.map((i) => i.brand))].map((k) => brands[k]).filter(Boolean));
@@ -39,6 +49,7 @@
 		brands = r.brands;
 	}
 	async function select(code: string) {
+		if (code !== active) session = [];
 		active = code;
 		notice = '';
 		const r = await (await fetch(`/api/locations/${encodeURIComponent(code)}`)).json();
@@ -60,10 +71,12 @@
 				ok();
 				notice = r.message;
 				here = r.items;
+				if (loadMode) logDone({ name: r.product.name, unit: r.unit, what: r.added ? 'new' : 'here' });
 				loadMap();
 			} else if (r.unknown) {
 				buzz();
-				notice = `Neznámý EAN ${barcode} – nejdřív ho nauč v Info & EANy`;
+				if (loadMode) learning = barcode;
+				else notice = `Neznámý EAN ${barcode} – nejdřív ho nauč v Info & EANy`;
 			} else error(r.message);
 		} finally {
 			busy = false;
@@ -78,7 +91,8 @@
 			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(barcode)}`)).json();
 			if (!r.found) {
 				buzz();
-				notice = `Neznámý EAN ${barcode} – nejdřív ho nauč v Info & EANy`;
+				notice = '';
+				learning = barcode; // which product is it? then it's put here
 				return;
 			}
 			const pack = r.barcode?.multiplier ?? 1;
@@ -87,6 +101,7 @@
 			if (pl.some((p) => p.location === active && p.unit === unit)) {
 				ok();
 				notice = `✔ ${r.product.name} už tu je (${unitText(unit)})`;
+				logDone({ name: r.product.name, unit, what: 'here' });
 				return;
 			}
 			const elsewhere = pl.filter((p) => p.location !== active);
@@ -117,6 +132,7 @@
 		ok();
 		await select(active);
 		notice = `↔ ${c.product.name}: ${same.location} → ${active}`;
+		logDone({ name: c.product.name, unit: c.unit, what: 'moved', from: same.location });
 		loadMap();
 	}
 
@@ -153,7 +169,7 @@
 	}
 
 	useBarcodeScanner({
-		enabled: () => !detail && !conflict,
+		enabled: () => !detail && !conflict && !learning,
 		onScan: (raw) => {
 			const code = parseLocation(raw);
 			if (code) {
@@ -201,9 +217,10 @@
 		</div>
 	{/if}
 
-	<WarehouseMap class="min-h-0 flex-1" {items} {brands} highlight={active ? [active] : []} onpick={(c) => select(c)} />
+	<!-- with a position open the list gets most of the screen, the map stays small above it -->
+	<WarehouseMap class={active ? 'h-[30%] min-h-32 flex-none' : 'min-h-0 flex-1'} {items} {brands} highlight={active ? [active] : []} onpick={(c) => select(c)} />
 
-	<div class="flex max-h-[42%] flex-col gap-1.5 overflow-auto">
+	<div class="flex flex-col gap-1.5 overflow-auto {active ? 'min-h-0 flex-1' : 'max-h-[42%]'}">
 		{#if notice}
 			<div class="rounded bg-gray-900 px-2 py-1 text-xs text-emerald-300">{notice}</div>
 		{/if}
@@ -216,7 +233,9 @@
 				</div>
 				{#if loadMode}
 					<div class="mt-1 flex items-center gap-2 rounded-lg bg-emerald-600 px-2 py-1.5">
-						<span class="flex-1 text-sm font-black text-white">📥 Nahrávám sem – pípej všechno, co tu leží (EAN krabice = krabice)</span>
+						<span class="flex-1 text-sm font-black text-white"
+							>📥 Nahrávám sem – pípej všechno, co tu leží (EAN krabice = krabice). Neznámý EAN se zeptá, co je to za produkt.</span
+						>
 						<button type="button" class="rounded bg-black/30 px-2.5 py-1 text-xs font-black text-white" onclick={() => (loadMode = false)}>Hotovo</button>
 					</div>
 				{:else}
@@ -225,6 +244,23 @@
 					>
 					<div class="mt-0.5 text-center text-[11px] text-emerald-200/80">Bez nahrávání pípnutý produkt jen ukáže, kde leží.</div>
 				{/if}
+			</div>
+			{#if loadMode && session.length}
+				<div class="rounded-xl bg-gray-900 p-1.5">
+					<div class="mb-1 text-[11px] font-black tracking-wide text-emerald-300 uppercase">Nahráno teď ({session.length})</div>
+					{#each session as d (d.n)}
+						<div class="flex items-center gap-1.5 border-t border-gray-800 py-1 text-xs first:border-t-0">
+							<span class="w-5 shrink-0 text-center">{d.what === 'new' ? '✅' : d.what === 'moved' ? '↔' : '✔'}</span>
+							<span class="min-w-0 flex-1 truncate font-bold">{d.name}</span>
+							<span class="shrink-0 text-[10px] text-gray-400"
+								>{d.unit === 'krabice' ? '📦' : '🧴'} {d.what === 'new' ? 'přidáno' : d.what === 'moved' ? `z ${d.from}` : 'už tu bylo'}</span
+							>
+						</div>
+					{/each}
+				</div>
+			{/if}
+			<div class="px-1 text-[11px] font-black tracking-wide text-gray-400 uppercase">
+				{here.length ? `V pozici ${active} je ${here.length} ${here.length === 1 ? 'položka' : here.length < 5 ? 'položky' : 'položek'}` : ''}
 			</div>
 			{#each here as it (it.id)}
 				<div class="flex items-center gap-1.5 rounded-xl bg-gray-900 p-1.5">
@@ -288,6 +324,19 @@
 			<button type="button" class="rounded-lg bg-gray-800 py-2 text-sm font-black text-gray-400" onclick={() => (conflict = null)}>Zrušit</button>
 		</div>
 	</div>
+{/if}
+
+{#if learning}
+	<LearnModal
+		code={learning}
+		oncancel={() => (learning = '')}
+		onsaved={() => {
+			const c = learning;
+			learning = '';
+			if (active && loadMode) loadProduct(c);
+			else showProduct(c);
+		}}
+	/>
 {/if}
 
 {#if detail}
