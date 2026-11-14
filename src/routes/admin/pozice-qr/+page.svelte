@@ -2,13 +2,23 @@
 	import { onMount } from 'svelte';
 	let { data } = $props();
 	const groups = $derived([...new Set(data.labels.map((l) => l.group))]);
-	let picked = $state<Record<string, boolean>>({});
-	const isOn = (g: string) => picked[g] !== false;
+	/** racks left out of the print (by rack id, e.g. K3, S1A1, A2) */
+	let off = $state<Record<string, boolean>>({});
+	const racksOf = (g: string) => [...new Set(data.labels.filter((l) => l.group === g).map((l) => l.rack))];
+	const rackOn = (r: string) => !off[r];
+	const onCount = (g: string) => racksOf(g).filter(rackOn).length;
+	function toggleGroup(g: string) {
+		const all = onCount(g) === racksOf(g).length;
+		for (const r of racksOf(g)) off[r] = all;
+	}
+	function setAll(on: boolean) {
+		for (const l of data.labels) off[l.rack] = !on;
+	}
 	// 'roll' = label printer (TJ45), one 60 × 60 mm label per page; 'a4' = office printer, 3 columns
 	let fmt = $state<'roll' | 'a4'>('roll');
 	let only = $state('');
 	const shown = $derived(
-		data.labels.filter((l) => isOn(l.group) && (!only.trim() || l.code.startsWith(only.trim().toUpperCase())))
+		data.labels.filter((l) => rackOn(l.rack) && (!only.trim() || l.code.startsWith(only.trim().toUpperCase())))
 	);
 	const groupName = (g: string) => (g.length === 1 && /[ABCD]/.test(g) ? `Paletové ${g}` : g === 'K' ? 'Spojovací K' : g === 'E' ? 'Regály E' : `Blok ${g}`);
 
@@ -63,11 +73,28 @@
 		<p class="text-sm text-gray-400">A4 na kancelářskou tiskárnu, 3 sloupce, pak vystřihnout.</p>
 	{/if}
 
-	<div class="flex flex-wrap gap-1.5">
+	<div class="flex flex-wrap items-center gap-1.5 text-sm">
+		<span class="font-bold text-gray-400">Regály:</span>
+		<button class="rounded-lg bg-gray-800 px-3 py-1.5 font-bold" onclick={() => setAll(true)}>Vybrat vše</button>
+		<button class="rounded-lg bg-gray-800 px-3 py-1.5 font-bold" onclick={() => setAll(false)}>Zrušit vše</button>
+		<span class="text-xs text-gray-500">Tip: dej „Zrušit vše" a klikni jen regál, který chceš přetisknout.</span>
+	</div>
+	<div class="flex flex-col gap-1">
 		{#each groups as g (g)}
-			<label class="flex items-center gap-1.5 rounded-lg bg-gray-800 px-2.5 py-1.5 text-sm font-bold">
-				<input type="checkbox" checked={isOn(g)} onchange={(e) => (picked[g] = e.currentTarget.checked)} />{groupName(g)} ({data.labels.filter((l) => l.group === g).length})
-			</label>
+			{@const n = onCount(g)}
+			{@const total = racksOf(g).length}
+			<div class="flex flex-wrap items-center gap-1 rounded-lg bg-gray-900 p-1.5">
+				<button
+					class="w-36 rounded-lg px-2.5 py-1.5 text-left text-sm font-black {n === total ? 'bg-sky-500 text-black' : n ? 'bg-sky-900 text-sky-100' : 'bg-gray-800 text-gray-400'}"
+					onclick={() => toggleGroup(g)}>{n === total ? '✓' : n ? '◐' : '○'} {groupName(g)}</button
+				>
+				{#each racksOf(g) as r (r)}
+					<button
+						class="rounded-lg px-2 py-1 font-mono text-xs font-black {rackOn(r) ? 'bg-sky-500 text-black' : 'bg-gray-800 text-gray-500'}"
+						onclick={() => (off[r] = rackOn(r))}>{r} ({data.labels.filter((l) => l.rack === r).length})</button
+					>
+				{/each}
+			</div>
 		{/each}
 	</div>
 </div>

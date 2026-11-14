@@ -8,6 +8,7 @@ export const load = async () => {
 			code: l.code,
 			label: l.label,
 			group: l.rack.group,
+			rack: l.rack.id,
 			// level pictogram: all levels of the rack bottom-up, this one filled (the top store of A5–A7 drawn dashed)
 			level: l.level.n,
 			levels: l.rack.levels.length + (l.rack.topStore ? 1 : 0),

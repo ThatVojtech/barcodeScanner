@@ -144,7 +144,7 @@ block('S3', 12.6, [0.9, 0.9, 0.9, 0.9, 0.9, 0.9], 5, RACK_COLORS.black, RACK_COL
 block('S4', 14.8, [1.2, 1.2, 1.2, 1.2], 5, RACK_COLORS.grey, RACK_COLORS.white, RACK_COLORS.white);
 shelfRack('K1', 'Spojovací regál K1', 'K', 9.2, 10.5, 'x', 1.2, 'near', 5, RACK_COLORS.black, undefined, 'Konec uličky mezi S1 a S2, u stěny s okny');
 shelfRack('K2', 'Spojovací regál K2', 'K', 11.4, 10.5, 'x', 1.2, 'near', 5, RACK_COLORS.grey, undefined, 'Konec uličky mezi S2 a S3, u stěny s okny');
-shelfRack('K3', 'Spojovací regál K3', 'K', 13.6, 10.5, 'x', 1.2, 'near', 3, RACK_COLORS.white, 1.4, 'Konec uličky mezi S3 a S4, u stěny s okny');
+shelfRack('K3', 'Spojovací regál K3', 'K', 13.6, 10.5, 'x', 1.2, 'near', 4, RACK_COLORS.white, undefined, 'Konec uličky mezi S3 a S4, u stěny s okny');
 shelfRack('E1', 'Regál E1', 'E', 19.4, 0, 'z', 1.8, 'near', 4, RACK_COLORS.black, undefined, 'Kolmo ke zdi u konce řady A');
 shelfRack('E2', 'Regál E2', 'E', 21.4, 0, 'z', 1.8, 'near', 4, RACK_COLORS.black, undefined, 'Kolmo ke zdi u konce řady A');
 
