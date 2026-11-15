@@ -3,12 +3,12 @@ import { asc, eq } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { operators, workShifts } from '$lib/server/db/schema';
 import { logActivity } from '$lib/server/auth';
-import { closeStaleShifts, openShiftsNow, pragueDate, pragueDay, pragueHm, shiftsOfMonth } from '$lib/server/shifts';
+import { markForgottenShifts, normTime, openShiftsNow, pragueDate, pragueDay, pragueHm, setShiftSettings, shiftSettings, shiftsOfMonth } from '$lib/server/shifts';
 
 const thisMonth = () => pragueDay(new Date()).slice(0, 7);
 
 export const load = async ({ url }) => {
-	await closeStaleShifts();
+	await markForgottenShifts();
 	const m = url.searchParams.get('m');
 	const month = m && /^\d{4}-\d{2}$/.test(m) ? m : thisMonth();
 	const now = Date.now();
@@ -19,7 +19,9 @@ export const load = async ({ url }) => {
 	]);
 	const shift = (r: (typeof rows)[number]) => {
 		const end = r.s.endAt ?? null;
-		const minutes = Math.round(((end ? end.getTime() : now) - r.s.startAt.getTime()) / 60000);
+		const running = !end && !r.s.endKind;
+		// a shift without an end is counted only while it runs today – never made up
+		const minutes = end ? Math.round((end.getTime() - r.s.startAt.getTime()) / 60000) : running ? Math.round((now - r.s.startAt.getTime()) / 60000) : 0;
 		return {
 			id: r.s.id,
 			operatorId: r.s.operatorId,
@@ -29,7 +31,8 @@ export const load = async ({ url }) => {
 			end: end ? pragueHm(end) : null,
 			endDay: end ? pragueDay(end) : null,
 			minutes,
-			running: !end,
+			running,
+			login: r.s.loginAt && r.s.loginAt.getTime() !== r.s.startAt.getTime() ? pragueHm(r.s.loginAt) : null,
 			endKind: r.s.endKind,
 			edited: r.s.edited,
 			note: r.s.note
@@ -49,6 +52,8 @@ export const load = async ({ url }) => {
 		people: [...byOp.values()].sort((a, b) => a.name.localeCompare(b.name, 'cs')),
 		now: open.map((r) => ({ name: r.name ?? r.s.operatorCode, code: r.s.operatorCode, start: pragueHm(r.s.startAt), minutes: Math.round((now - r.s.startAt.getTime()) / 60000) })),
 		operators: ops.filter((o) => o.active),
+		settings: await shiftSettings(),
+		missing: [...byOp.values()].reduce((n, o) => n + o.shifts.filter((x) => !x.end && !x.running).length, 0),
 		today: pragueDay(new Date())
 	};
 };
@@ -56,14 +61,24 @@ export const load = async ({ url }) => {
 /** "07:30" + day (+ end day when the end is after midnight) → Date */
 function times(f: FormData) {
 	const day = String(f.get('day') ?? '');
-	const start = pragueDate(day, String(f.get('start') ?? ''));
+	const st = normTime(String(f.get('start') ?? ''));
+	const start = st ? pragueDate(day, st) : null;
 	const endTxt = String(f.get('end') ?? '').trim();
-	let end = endTxt ? pragueDate(day, endTxt) : null;
+	const et = endTxt ? normTime(endTxt) : null;
+	let end = et ? pragueDate(day, et) : null;
 	if (start && end && end <= start) end = new Date(end.getTime() + 864e5); // ended after midnight
 	return { start, end, endTxt };
 }
 
 export const actions = {
+	settings: async ({ request }) => {
+		const f = await request.formData();
+		const start = normTime(String(f.get('start') ?? ''));
+		const end = normTime(String(f.get('end') ?? ''));
+		if (!start || !end) return fail(400, { msg: '⚠ Špatný čas – piš třeba 8:00' });
+		await setShiftSettings({ start, end, clampEarly: f.get('clampEarly') === 'on' });
+		return { msg: '✔ Nastavení uloženo' };
+	},
 	edit: async ({ request }) => {
 		const f = await request.formData();
 		const id = Number(f.get('id'));
@@ -74,7 +89,14 @@ export const actions = {
 		if (!old) return fail(404, { msg: '⚠ Směna nenalezena' });
 		await db
 			.update(workShifts)
-			.set({ startAt: start, endAt: end, endKind: end ? (old.endAt && old.endAt.getTime() === end.getTime() ? old.endKind : 'admin') : null, edited: true, note: String(f.get('note') ?? '').trim() || null })
+			.set({
+				startAt: start,
+				endAt: end,
+				// without an end: today's shift keeps running, an older one stays "unknown" (not counted)
+				endKind: end ? (old.endAt && old.endAt.getTime() === end.getTime() ? old.endKind : 'admin') : pragueDay(start) === pragueDay(new Date()) ? null : 'unknown',
+				edited: true,
+				note: String(f.get('note') ?? '').trim() || null
+			})
 			.where(eq(workShifts.id, id));
 		await logActivity(null, 'shift_edit', old.operatorCode, { id, from: [old.startAt, old.endAt], to: [start, end] });
 		return { msg: '✔ Uloženo' };

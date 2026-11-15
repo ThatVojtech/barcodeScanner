@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { ui, unlockAudio } from '$lib/feedback.svelte';
 	import PinLock from '$lib/components/PinLock.svelte';
+	import ShiftQuestion from '$lib/components/ShiftQuestion.svelte';
 	import GymMember from '$lib/components/GymMember.svelte';
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
 	import { ask, closeAsk } from '$lib/askLocation.svelte';
@@ -11,7 +12,8 @@
 	let { children } = $props();
 
 	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
-	let me = $state<{ operator: { code: string; name: string } | null; hasOperators: boolean; shiftStart?: string | null } | null>(null);
+	type ShiftQ = { id: number; day: string; dayWord: string; start: string; lastActivity: string | null; usualEnd: string };
+	let me = $state<{ operator: { code: string; name: string } | null; hasOperators: boolean; shiftStart?: string | null; shiftQuestion?: ShiftQ | null } | null>(null);
 	/** menu under the initials: lock / end of the working day */
 	let menu = $state(false);
 	let endArmed = $state(false);
@@ -142,6 +144,11 @@
 	>
 		👤 {me.operator.code}
 	</button>
+	{#if me.shiftQuestion}
+		{#key me.shiftQuestion.id}
+			<ShiftQuestion q={me.shiftQuestion} ondone={() => (me && (me.shiftQuestion = null), checkMe())} />
+		{/key}
+	{/if}
 	{#if menu}
 		<button type="button" class="fixed inset-0 z-40 bg-black/60" aria-label="Zavřít" onclick={() => (menu = false)}></button>
 		<div class="fixed right-1 bottom-8 left-1 z-50 flex flex-col gap-2 rounded-2xl border border-gray-700 bg-gray-900 p-3">

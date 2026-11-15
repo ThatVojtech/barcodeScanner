@@ -1,70 +1,163 @@
 /**
  * Working time of the warehouse staff (docházka).
- * - the first PIN login starts a shift; the scanner locks itself whenever the screen goes off and the
- *   worker logs in again many times a day – those logins only continue the open shift
+ * - the first PIN login of the day starts a shift; the scanner locks itself whenever the screen goes off
+ *   and the worker logs in again many times a day – those logins only continue the running shift
  * - the shift ends with "Končím – jdu domů" (tap the initials bottom right)
- * - a shift left open for more than STALE_HOURS is closed at the worker's last activity and marked
- *   "auto" (forgotten) so it can be checked and corrected in the admin
+ * - nothing is made up: a shift from an earlier day that was not ended is never counted on. At the next
+ *   login a new shift starts right away and the scanner asks "Včera jsi začala v 8:05 – v kolik jsi skončila?"
+ *   (state 'pending'). "Nevím" leaves it for the admin (state 'unknown').
+ * - settings (admin): usual start / end of the shift, and whether an arrival before the start counts from the start
+ *
+ * end_kind: null = running · manual = Končím · asked = answered next day · unknown = worker didn't know ·
+ *           pending = waiting for the answer · admin = set in the admin
  */
 import { and, desc, eq, gte, isNull, lt, sql, asc } from 'drizzle-orm';
 import { db } from './db';
-import { activityLog, operators, workShifts } from './db/schema';
+import { activityLog, appMeta, operators, workShifts } from './db/schema';
 import { logActivity, type Operator } from './auth';
 
-const STALE_HOURS = 16;
+// ---------- settings
 
-async function openShift(operatorId: number) {
+export type ShiftSettings = { start: string; end: string; clampEarly: boolean };
+const DEFAULTS: ShiftSettings = { start: '08:00', end: '16:30', clampEarly: false };
+
+export async function shiftSettings(): Promise<ShiftSettings> {
+	const [r] = await db.select().from(appMeta).where(eq(appMeta.key, 'shift_settings')).limit(1);
+	try {
+		return { ...DEFAULTS, ...(r ? JSON.parse(r.value) : {}) };
+	} catch {
+		return DEFAULTS;
+	}
+}
+export async function setShiftSettings(v: ShiftSettings) {
+	await db
+		.insert(appMeta)
+		.values({ key: 'shift_settings', value: JSON.stringify(v) })
+		.onConflictDoUpdate({ target: appMeta.key, set: { value: JSON.stringify(v) } });
+}
+/** "1630" / "16:30" / "8" / "830" → "16:30" (null if not a time) */
+export function normTime(t: string): string | null {
+	const txt = t.trim();
+	let h: string, m: string;
+	const colon = txt.match(/^(\d{1,2})[:.,](\d{2})$/);
+	if (colon) [h, m] = [colon[1], colon[2]];
+	else if (/^\d{1,4}$/.test(txt)) [h, m] = txt.length <= 2 ? [txt, '00'] : [txt.slice(0, -2), txt.slice(-2)];
+	else return null;
+	const hh = Number(h);
+	const mm = Number(m);
+	if (hh > 23 || mm > 59) return null;
+	return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+// ---------- shifts
+
+const today = () => pragueDay(new Date());
+
+/** running shift = no end, not waiting for an answer, started today */
+async function runningShift(operatorId: number) {
 	const [s] = await db
 		.select()
 		.from(workShifts)
-		.where(and(eq(workShifts.operatorId, operatorId), isNull(workShifts.endAt)))
+		.where(and(eq(workShifts.operatorId, operatorId), isNull(workShifts.endAt), isNull(workShifts.endKind)))
 		.orderBy(desc(workShifts.startAt))
 		.limit(1);
-	return s ?? null;
+	return s && pragueDay(s.startAt) === today() ? s : null;
 }
 
-/** last thing the worker did after `from` (any activity – scans, logins…), else the start */
+/** last activity of the worker on the shift's day (a hint for the question) */
 async function lastActivity(operatorId: number, from: Date) {
+	const dayEnd = pragueDate(pragueDay(from), '23:59')!;
 	const [r] = await db
-		.select({ at: sql<Date | null>`max(${activityLog.createdAt})` })
+		.select({ at: sql<string | null>`max(${activityLog.createdAt})` })
 		.from(activityLog)
-		.where(and(eq(activityLog.operatorId, operatorId), gte(activityLog.createdAt, from), lt(activityLog.createdAt, new Date(from.getTime() + STALE_HOURS * 3600e3))));
-	const at = r?.at ? new Date(r.at) : null;
-	return at && at > from ? at : from;
+		.where(and(eq(activityLog.operatorId, operatorId), gte(activityLog.createdAt, from), lt(activityLog.createdAt, dayEnd)));
+	const v = r?.at as unknown;
+	const at = v instanceof Date ? v : v ? new Date(String(v).replace(' ', 'T') + (/[zZ]|[+-]\d\d(:?\d\d)?$/.test(String(v)) ? '' : 'Z')) : null;
+	return at && at > from ? at : null;
 }
 
-/** Closes forgotten shifts (older than STALE_HOURS) at the worker's last activity */
-export async function closeStaleShifts() {
-	const cutoff = new Date(Date.now() - STALE_HOURS * 3600e3);
-	const stale = await db.select().from(workShifts).where(and(isNull(workShifts.endAt), lt(workShifts.startAt, cutoff)));
-	for (const s of stale) {
-		await db
-			.update(workShifts)
-			.set({ endAt: await lastActivity(s.operatorId, s.startAt), endKind: 'auto' })
-			.where(and(eq(workShifts.id, s.id), isNull(workShifts.endAt)));
-	}
-	return stale.length;
+/** shifts of earlier days left without an end → waiting for the worker's answer */
+async function markForgotten(operatorId?: number) {
+	const startOfToday = pragueDate(today(), '00:00')!;
+	await db
+		.update(workShifts)
+		.set({ endKind: 'pending' })
+		.where(and(isNull(workShifts.endAt), isNull(workShifts.endKind), lt(workShifts.startAt, startOfToday), operatorId ? eq(workShifts.operatorId, operatorId) : undefined));
 }
+export const markForgottenShifts = () => markForgotten();
 
-/** On every PIN login: starts a shift unless one is already running */
+/** On every PIN login: starts today's shift unless one is already running */
 export async function ensureShift(op: Operator) {
-	await closeStaleShifts();
-	const open = await openShift(op.id);
+	await markForgotten(op.id);
+	const open = await runningShift(op.id);
 	if (open) return { shift: open, started: false };
-	const [shift] = await db.insert(workShifts).values({ operatorId: op.id, operatorCode: op.code, startAt: new Date() }).returning();
+	const now = new Date();
+	const set = await shiftSettings();
+	const usual = pragueDate(today(), set.start);
+	const startAt = set.clampEarly && usual && now < usual ? usual : now;
+	const [shift] = await db.insert(workShifts).values({ operatorId: op.id, operatorCode: op.code, startAt, loginAt: now }).returning();
 	await logActivity(op, 'shift_start');
 	return { shift, started: true };
 }
 
-export async function currentShift(operatorId: number) {
-	const s = await openShift(operatorId);
-	if (!s || Date.now() - s.startAt.getTime() > STALE_HOURS * 3600e3) return null;
-	return s;
+export const currentShift = (operatorId: number) => runningShift(operatorId);
+
+/** The newest forgotten shift the worker should tell the end of (older ones are left for the admin) */
+export async function pendingQuestion(operatorId: number) {
+	const [s] = await db
+		.select()
+		.from(workShifts)
+		.where(and(eq(workShifts.operatorId, operatorId), eq(workShifts.endKind, 'pending')))
+		.orderBy(desc(workShifts.startAt))
+		.limit(1);
+	if (!s) return null;
+	const set = await shiftSettings();
+	const last = await lastActivity(operatorId, s.startAt);
+	const day = pragueDay(s.startAt);
+	const yesterday = pragueDay(new Date(Date.now() - 864e5));
+	const dayWord =
+		day === yesterday ? 'Včera' : `${s.startAt.toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague', weekday: 'long' }).replace(/^./, (c) => c.toUpperCase())} ${s.startAt.toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague', day: 'numeric', month: 'numeric' })}`;
+	return { id: s.id, day, dayWord, start: pragueHm(s.startAt), lastActivity: last ? pragueHm(last) : null, usualEnd: set.end };
+}
+
+/** The worker's answer: end "16:30" (and maybe a corrected start), or null = doesn't know (left for the admin) */
+export async function answerPending(op: Operator, id: number, time: string | null, startTime?: string | null) {
+	const [s] = await db.select().from(workShifts).where(and(eq(workShifts.id, id), eq(workShifts.operatorId, op.id), eq(workShifts.endKind, 'pending'))).limit(1);
+	if (!s) throw new Error('Tahle směna už je vyřešená');
+	if (time === null) {
+		await db.update(workShifts).set({ endKind: 'unknown' }).where(eq(workShifts.id, s.id));
+		await logActivity(op, 'shift_end', null, { shift: s.id, unknown: true });
+		return null;
+	}
+	const t = normTime(time);
+	if (!t) throw new Error('Napiš čas konce, třeba 1630 = 16:30');
+	let start = s.startAt;
+	if (startTime && normTime(startTime) !== pragueHm(s.startAt)) {
+		const st = normTime(startTime);
+		if (!st) throw new Error('Napiš čas začátku, třeba 805 = 8:05');
+		start = pragueDate(pragueDay(s.startAt), st)!;
+	}
+	const end = pragueDate(pragueDay(s.startAt), t)!;
+	if (end <= start) throw new Error(`Konec musí být po začátku (${pragueHm(start)})`);
+	if (end.getTime() > Date.now()) throw new Error('Ten čas ještě nebyl');
+	const corrected = start.getTime() !== s.startAt.getTime();
+	const [done] = await db
+		.update(workShifts)
+		.set({
+			startAt: start,
+			endAt: end,
+			endKind: 'asked',
+			note: corrected ? [s.note, `začátek opraven skladníkem (původně ${pragueHm(s.startAt)})`].filter(Boolean).join('; ') : s.note
+		})
+		.where(eq(workShifts.id, s.id))
+		.returning();
+	await logActivity(op, 'shift_end', null, { shift: s.id, asked: t, start: corrected ? pragueHm(start) : undefined, minutes: Math.round((end.getTime() - start.getTime()) / 60000) });
+	return done;
 }
 
 /** "Končím – jdu domů" */
 export async function endShift(op: Operator) {
-	const s = await openShift(op.id);
+	const s = await runningShift(op.id);
 	if (!s) return null;
 	const [done] = await db.update(workShifts).set({ endAt: new Date(), endKind: 'manual' }).where(eq(workShifts.id, s.id)).returning();
 	await logActivity(op, 'shift_end', null, { minutes: Math.round((done.endAt!.getTime() - done.startAt.getTime()) / 60000) });
@@ -106,10 +199,11 @@ export async function shiftsOfMonth(month: string) {
 }
 
 export async function openShiftsNow() {
+	await markForgotten();
 	return db
 		.select({ s: workShifts, name: operators.name })
 		.from(workShifts)
 		.leftJoin(operators, eq(operators.id, workShifts.operatorId))
-		.where(isNull(workShifts.endAt))
+		.where(and(isNull(workShifts.endAt), isNull(workShifts.endKind)))
 		.orderBy(asc(workShifts.startAt));
 }

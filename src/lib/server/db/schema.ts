@@ -431,9 +431,12 @@ export const workShifts = pgTable(
 		id: serial('id').primaryKey(),
 		operatorId: integer('operator_id').notNull(),
 		operatorCode: varchar('operator_code', { length: 16 }).notNull(),
+		/** counted start (= login, or the usual start when early arrivals count from it) */
 		startAt: timestamp('start_at').notNull(),
+		/** the actual first login */
+		loginAt: timestamp('login_at'),
 		endAt: timestamp('end_at'),
-		/** manual = the worker ended it, auto = forgotten (closed at the last activity), admin = set in the admin */
+		/** null = running / manual = Končím / asked = told the next day / unknown / pending = waiting for the answer / admin */
 		endKind: varchar('end_kind', { length: 8 }),
 		/** times changed in the admin */
 		edited: boolean('edited').notNull().default(false),

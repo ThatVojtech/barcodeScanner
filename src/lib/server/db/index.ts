@@ -154,6 +154,7 @@ const initPromise = pglite
 			note text,
 			created_at timestamp NOT NULL DEFAULT now()
 		);
+		ALTER TABLE work_shifts ADD COLUMN IF NOT EXISTS login_at timestamp;
 		CREATE INDEX IF NOT EXISTS work_shifts_start_idx ON work_shifts (start_at);
 		CREATE INDEX IF NOT EXISTS work_shifts_open_idx ON work_shifts (operator_id) WHERE end_at IS NULL;
 		CREATE TABLE IF NOT EXISTS labels (
