@@ -5,7 +5,7 @@
  * (src/lib/labelRender.ts) and printed as a picture on the TJ45 by the print agent on the warehouse PC.
  * Pairing label ↔ product: an automatic suggestion (name words, brand, weight), checked in /admin/popisky.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -193,7 +193,7 @@ export async function importLabels() {
 			continue;
 		}
 		const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
-		const row = { source: rel, folder, lang: langOf(rel, title), preferred: rel.startsWith('BARCODE/'), title, paras, updatedAt: new Date() };
+		const row = { source: rel, folder, lang: langOf(rel, title), preferred: rel.startsWith('BARCODE/') || rel.startsWith('nahrane/'), title, paras, updatedAt: new Date() };
 		const old = existing.get(rel);
 		if (!old) {
 			await db.insert(labels).values(row);
@@ -267,6 +267,21 @@ const sizeTokens = (ts: string[]) => ts.filter((t) => /^\d+(g|ml|tab|caps|pck)$/
 
 type Cand = { id: number; tokens: string[]; brand: string[] | null; sizes: string[]; preferred: boolean };
 
+/** How well a label fits a product name: 0…1 (brand must match when the label has one) */
+function scoreLabel(pt: string[], pSet: Set<string>, pSizes: string[], c: Cand, idf: Map<string, number>) {
+	if (c.brand && !c.brand.some((w) => pSet.has(w))) return 0;
+	const lt = c.tokens.filter((t) => !c.brand?.includes(t) && !/^\d+(g|ml|tab|caps|pck)$/.test(t));
+	const words = pt.filter((t) => !c.brand?.includes(t) && !/^\d+(g|ml|tab|caps|pck)$/.test(t) && !/^\d+$/.test(t));
+	if (!lt.length || !words.length) return 0;
+	const w = (t: string) => idf.get(t) ?? 3;
+	const lCov = lt.filter((t) => pSet.has(t)).reduce((s, t) => s + w(t), 0) / lt.reduce((s, t) => s + w(t), 0);
+	const pCov = words.filter((t) => c.tokens.includes(t)).reduce((s, t) => s + w(t), 0) / words.reduce((s, t) => s + w(t), 0);
+	let score = 0.6 * lCov + 0.4 * pCov;
+	if (pSizes.length && c.sizes.length) score *= c.sizes.some((s) => pSizes.includes(s)) ? 1.08 : 0.6;
+	if (c.preferred) score *= 1.02;
+	return Math.min(1, score);
+}
+
 /** Best label for a product name; score 0…1 */
 function bestLabel(name: string, cands: Cand[], idf: Map<string, number>) {
 	const pt = [...new Set(tokens(name))];
@@ -275,25 +290,60 @@ function bestLabel(name: string, cands: Cand[], idf: Map<string, number>) {
 	let best: { id: number; score: number } | null = null;
 	let second = 0;
 	for (const c of cands) {
-		if (c.brand && !c.brand.some((w) => pSet.has(w))) continue;
-		const lt = c.tokens.filter((t) => !c.brand?.includes(t) && !/^\d+(g|ml|tab|caps|pck)$/.test(t));
-		const words = pt.filter((t) => !c.brand?.includes(t) && !/^\d+(g|ml|tab|caps|pck)$/.test(t) && !/^\d+$/.test(t));
-		if (!lt.length || !words.length) continue;
-		const w = (t: string) => idf.get(t) ?? 3;
-		const shared = lt.filter((t) => pSet.has(t));
-		const lCov = shared.reduce((s, t) => s + w(t), 0) / lt.reduce((s, t) => s + w(t), 0);
-		const pShared = words.filter((t) => c.tokens.includes(t));
-		const pCov = pShared.reduce((s, t) => s + w(t), 0) / words.reduce((s, t) => s + w(t), 0);
-		let score = 0.6 * lCov + 0.4 * pCov;
-		if (pSizes.length && c.sizes.length) score *= c.sizes.some((s) => pSizes.includes(s)) ? 1.08 : 0.6;
-		if (c.preferred) score *= 1.02;
-		score = Math.min(1, score);
+		const score = scoreLabel(pt, pSet, pSizes, c, idf);
+		if (!score) continue;
 		if (!best || score > best.score) {
 			second = best?.score ?? second;
 			best = { id: c.id, score };
 		} else if (score > second) second = score;
 	}
 	return best ? { ...best, margin: best.score - second } : null;
+}
+
+/** usable (Czech, not duplicate, not hidden) labels as pairing candidates + word weights */
+async function candidates() {
+	const ls = await db.select().from(labels).where(and(eq(labels.lang, 'cz'), eq(labels.dup, false), eq(labels.hidden, false)));
+	const cands: (Cand & { title: string; folder: string; source: string; paras: LabelPara[] })[] = ls.map((l) => {
+		const file = l.source.split('/').pop()!.replace(/\.(docx|odt|txt)$/i, '').replace(/_/g, ' ');
+		const t = [...new Set([...tokens(l.title), ...tokens(file)])];
+		return { id: l.id, tokens: t, brand: brandOf(l.folder, l.title), sizes: sizeTokens(t), preferred: l.preferred, title: l.title, folder: l.folder, source: l.source, paras: l.paras };
+	});
+	const df = new Map<string, number>();
+	for (const c of cands) for (const t of new Set(c.tokens)) df.set(t, (df.get(t) ?? 0) + 1);
+	const idf = new Map([...df].map(([t, n]) => [t, Math.log(1 + cands.length / n)]));
+	return { cands, idf };
+}
+
+/**
+ * Labels to choose from for a product: the best fitting first (when no search text), or the ones matching
+ * the search words. Used by the "Změnit popisek" picker (scanner and admin).
+ */
+export async function rankLabels(opts: { productId?: number | null; q?: string; limit?: number }) {
+	const { cands, idf } = await candidates();
+	const limit = opts.limit ?? 40;
+	const words = norm(opts.q ?? '').split(' ').filter(Boolean);
+	const out = (c: (typeof cands)[number], score: number) => ({ id: c.id, title: c.title, folder: c.folder, source: c.source, paras: c.paras, score: Math.round(score * 100) / 100 });
+	let base = '';
+	if (opts.productId) {
+		const [r] = await db
+			.select({ name: products.name, groupName: shopItems.groupName })
+			.from(products)
+			.leftJoin(shopItems, eq(shopItems.code, products.code))
+			.where(eq(products.id, opts.productId))
+			.limit(1);
+		if (r) base = (r.groupName || r.name).replace(/\s+[–-]\s+Příchuť:.*$/i, '');
+	}
+	const pt = [...new Set(tokens(base))];
+	const pSet = new Set(pt);
+	const pSizes = sizeTokens(pt);
+	const scored = cands.map((c) => ({ c, s: base ? scoreLabel(pt, pSet, pSizes, c, idf) : 0 }));
+	let list = scored;
+	if (words.length) list = scored.filter(({ c }) => {
+		const hay = norm(`${c.title} ${c.source}`);
+		return words.every((w) => hay.includes(w));
+	});
+	list.sort((a, b) => b.s - a.s || a.c.title.localeCompare(b.c.title, 'cs'));
+	return list.slice(0, limit).map(({ c, s }) => out(c, s));
 }
 
 /** product rows with the e-shop product name (without the flavour) */
@@ -307,15 +357,7 @@ async function productRows() {
 
 /** Suggests labels for products that have none yet (never touches confirmed or manually set pairs) */
 export async function suggestLinks(minScore = 0.62) {
-	const ls = await db.select().from(labels).where(and(eq(labels.lang, 'cz'), eq(labels.dup, false), eq(labels.hidden, false)));
-	const cands: Cand[] = ls.map((l) => {
-		const file = l.source.split('/').pop()!.replace(/\.(docx|odt)$/i, '').replace(/_/g, ' ');
-		const t = [...new Set([...tokens(l.title), ...tokens(file)])];
-		return { id: l.id, tokens: t, brand: brandOf(l.folder, l.title), sizes: sizeTokens(t), preferred: l.preferred };
-	});
-	const df = new Map<string, number>();
-	for (const c of cands) for (const t of new Set(c.tokens)) df.set(t, (df.get(t) ?? 0) + 1);
-	const idf = new Map([...df].map(([t, n]) => [t, Math.log(1 + cands.length / n)]));
+	const { cands, idf } = await candidates();
 	const linked = new Set((await db.select({ p: labelLinks.productId }).from(labelLinks)).map((r) => r.p));
 	const rows = await productRows();
 	const memo = new Map<string, ReturnType<typeof bestLabel>>();
@@ -430,4 +472,104 @@ export async function queueLabelPrints(items: { productId?: number; labelId: num
 		jobs.push(await queuePng(`Popisek ${l.title.slice(0, 60)} ×${copies}${who ? ` (${who})` : ''}`, { png, wMm: size.wMm, hMm: size.hMm, copies }));
 	}
 	return jobs.length;
+}
+
+// ---------- new labels from the admin
+
+
+const safeName = (n: string) =>
+	n
+		.normalize('NFC')
+		.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+		.slice(0, 120);
+
+/** Uploaded Word / LibreOffice file → saved to LABELS_DIR/nahrane/ and imported as a label */
+export async function addUploadedLabel(fileName: string, data: Buffer) {
+	if (!/\.(docx|odt)$/i.test(fileName)) throw new Error('Nahraj soubor .docx (Word) nebo .odt (LibreOffice)');
+	if (data.length > 10 * 1024 * 1024) throw new Error('Soubor je moc velký');
+	const dir = join(labelsDir(), 'nahrane');
+	mkdirSync(dir, { recursive: true });
+	let name = safeName(fileName);
+	for (let i = 2; existsSync(join(dir, name)); i++) name = safeName(fileName).replace(/(\.\w+)$/, ` (${i})$1`);
+	const path = join(dir, name);
+	writeFileSync(path, data);
+	const paras = readLabelFile(path);
+	if (!paras || !paras.length) throw new Error('V souboru není žádný text');
+	const title = paraText(paras[0]).slice(0, 200);
+	const [l] = await db
+		.insert(labels)
+		.values({ source: `nahrane/${name}`, folder: 'nahrane', lang: langOf(`nahrane/${name}`, title), preferred: true, title, paras })
+		.returning();
+	return l;
+}
+
+/** Label written in the admin (no file); never touched by an import */
+export async function addTextLabel(text: string) {
+	const paras = textToParas(text);
+	if (!paras.length) throw new Error('Napiš text popisku – první řádek je název');
+	const title = paraText(paras[0]).slice(0, 200);
+	const [l] = await db
+		.insert(labels)
+		.values({ source: `vlastni/${Date.now()}-${safeName(title).slice(0, 60)}`, folder: 'vlastni', lang: 'cz', preferred: true, edited: true, title, paras })
+		.returning();
+	return l;
+}
+
+// ---------- admin: by products
+
+export type ProductLabelRow = {
+	key: string;
+	name: string;
+	variants: { id: number; code: string; name: string; label: string | null; stock: number; labelId: number | null; labelTitle: string | null; status: string | null; score: number | null }[];
+	stock: number;
+};
+
+/** Products grouped like the e-shop (all flavours of one product together) with their labels */
+export async function productLabelOverview(opts: { q: string; filter: 'none' | 'suggested' | 'confirmed' | 'all' }) {
+	const rows = await db
+		.select({
+			id: products.id,
+			code: products.code,
+			name: products.name,
+			stock: products.stockQuantity,
+			groupId: shopItems.groupId,
+			groupName: shopItems.groupName,
+			variantLabel: shopItems.variantLabel,
+			visible: shopItems.visible,
+			labelId: labelLinks.labelId,
+			status: labelLinks.status,
+			score: labelLinks.score,
+			labelTitle: labels.title
+		})
+		.from(products)
+		.leftJoin(shopItems, eq(shopItems.code, products.code))
+		.leftJoin(labelLinks, eq(labelLinks.productId, products.id))
+		.leftJoin(labels, eq(labels.id, labelLinks.labelId));
+	const words = norm(opts.q).split(' ').filter(Boolean);
+	const groups = new Map<string, ProductLabelRow>();
+	for (const r of rows) {
+		const key = r.groupId ? `g${r.groupId}` : `p${r.id}`;
+		const g = groups.get(key) ?? { key, name: (r.groupName || r.name).replace(/\s+[–-]\s+Příchuť:.*$/i, ''), variants: [], stock: 0 };
+		g.variants.push({ id: r.id, code: r.code, name: r.name, label: r.variantLabel, stock: r.stock, labelId: r.labelId, labelTitle: r.labelTitle, status: r.status, score: r.score });
+		g.stock += Math.max(0, r.stock);
+		groups.set(key, g);
+	}
+	let list = [...groups.values()];
+	if (words.length) list = list.filter((g) => words.every((w) => norm(`${g.name} ${g.variants.map((v) => `${v.code} ${v.labelTitle ?? ''}`).join(' ')}`).includes(w)));
+	if (opts.filter === 'none') list = list.filter((g) => g.stock > 0 && g.variants.some((v) => !v.labelId));
+	if (opts.filter === 'suggested') list = list.filter((g) => g.variants.some((v) => v.status === 'suggested'));
+	if (opts.filter === 'confirmed') list = list.filter((g) => g.variants.some((v) => v.status === 'confirmed'));
+	list.sort((a, b) => b.stock - a.stock || a.name.localeCompare(b.name, 'cs'));
+	for (const g of list) g.variants.sort((a, b) => (a.label ?? a.name).localeCompare(b.label ?? b.name, 'cs'));
+	return list;
+}
+
+/** Link (or remove with labelId null) for products – optionally all flavours of the e-shop product */
+export async function relink(productId: number, labelId: number | null, wholeGroup: boolean) {
+	const ids = wholeGroup ? await groupMates(productId) : [productId];
+	for (const p of ids) {
+		if (labelId) await setLink(p, labelId, 'confirmed');
+		else await removeLink(p);
+	}
+	return ids.length;
 }

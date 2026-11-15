@@ -8,6 +8,7 @@ export const ACTION_LABELS: Record<string, string> = {
 	shift_edit: 'Docházka upravena v adminu',
 	invoice: 'Faktura z výdejky',
 	labels_print: 'Tisk českých popisků',
+	label_link: 'Popisek přiřazen k produktu',
 	order_prices: 'Ceny objednávky na míru',
 	logout: 'Odhlášení',
 	pick_scan: 'Vychystávání – pípnutí',

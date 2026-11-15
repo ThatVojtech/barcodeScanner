@@ -14,5 +14,10 @@ export const GET = async ({ params }) => {
 			const l = ls.get(i.productId)!;
 			return { productId: i.productId, name: i.product.name, qty: i.requestedQty, picked: i.pickedQty, labelId: l.labelId, title: l.title, paras: l.paras, confirmed: l.status === 'confirmed' };
 		});
-	return json({ ok: true, size: labelPrintSize(), items: rows });
+	// products without a label – a label can be chosen for them right here
+	const seen = new Set<number>();
+	const without = items
+		.filter((i) => !ls.has(i.productId) && !seen.has(i.productId) && seen.add(i.productId))
+		.map((i) => ({ productId: i.productId, name: i.product.name, qty: i.requestedQty }));
+	return json({ ok: true, size: labelPrintSize(), items: rows, without });
 };

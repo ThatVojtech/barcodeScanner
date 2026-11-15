@@ -4,9 +4,10 @@
 	 * Every card shows the label exactly as it prints (60 × 60 mm) and the products it goes on.
 	 */
 	import { enhance } from '$app/forms';
-	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { renderLabel, labelPng, type LabelPara } from '$lib/labelRender';
+	import LabelPicker from '$lib/components/LabelPicker.svelte';
 
 	let { data, form } = $props();
 
@@ -71,7 +72,47 @@
 			busy = '';
 		};
 	};
+	/** "Změnit popisek" for a product (all flavours by default) */
+	let picking = $state<{ productId: number; name: string; labelId: number | null } | null>(null);
+	/** new label: upload a .docx/.odt or write it; optionally straight onto a product */
+	let adding2 = $state<{ productId: number | null; name: string | null } | null>(null);
+	let upText = $state('');
+	let upGroup = $state(true);
+	let upMsg = $state('');
+	let upBusy = $state(false);
+	async function upload(e: SubmitEvent) {
+		e.preventDefault();
+		const fd = new FormData(e.currentTarget as HTMLFormElement);
+		if (adding2?.productId) fd.set('productId', String(adding2.productId));
+		if (upGroup) fd.set('group', '1');
+		upBusy = true;
+		upMsg = '';
+		try {
+			const r = await (await fetch('/admin/popisky/upload', { method: 'POST', body: fd })).json();
+			if (!r.ok) {
+				upMsg = '⚠ ' + r.error;
+				return;
+			}
+			upMsg = `✔ Popisek „${r.label.title}“ přidán${r.products ? ` a přiřazen ${r.products} ${r.products === 1 ? 'produktu' : 'produktům'}` : ''}`;
+			upText = '';
+			await invalidateAll();
+			setTimeout(() => (adding2 = null), 1200);
+		} catch (err) {
+			upMsg = '⚠ ' + (err as Error).message;
+		} finally {
+			upBusy = false;
+		}
+	}
+	const FILTERS = [
+		['suggested', 'Neověřené návrhy'],
+		['none', 'Skladem bez popisku'],
+		['confirmed', 'Potvrzené'],
+		['all', 'Všechny produkty']
+	] as const;
+	const PLACEHOLDER = 'Název produktu – 300 g\n**Složení:** …\n**Doporučené dávkování:** …\n**Upozornění:** …\n**Distributor:** Fit pro sport s.r.o., …';
+	const sameLabel = (vs: { labelId: number | null }[]) => vs.every((v) => v.labelId === vs[0].labelId);
 	const TABS = [
+		['products', 'Podle produktů'],
 		['review', 'Ke kontrole'],
 		['confirmed', 'Potvrzené'],
 		['unlinked', 'Bez produktu'],
@@ -79,10 +120,12 @@
 	] as const;
 </script>
 
-<div class="mx-auto flex max-w-6xl flex-col gap-3 p-4">
+<svelte:head><title>České popisky – WMS Admin</title></svelte:head>
+
+<div class="flex flex-col gap-3">
 	<div class="flex flex-wrap items-center gap-2">
-		<a href="/admin" class="rounded-lg bg-gray-800 px-3 py-1.5 font-black">←</a>
 		<h1 class="flex-1 text-2xl font-black">🏷 České popisky produktů</h1>
+		<button class="rounded-lg bg-teal-700 px-3 py-2 text-sm font-black" onclick={() => ((adding2 = { productId: null, name: null }), (upMsg = ''))}>➕ Nový popisek</button>
 		<form method="POST" action="?/import" use:enhance={pending('import')}>
 			<button class="rounded-lg bg-gray-700 px-3 py-2 text-sm font-black" disabled={!!busy}>{busy === 'import' ? 'Načítám…' : '📂 Načíst ze složky'}</button>
 		</form>
@@ -105,8 +148,68 @@
 		{/each}
 		<input class="ml-auto w-72 rounded-lg bg-gray-800 px-3 py-1.5 text-sm" placeholder="Hledat popisek nebo produkt…" bind:value={q} oninput={typed} />
 	</div>
-	<div class="text-xs text-gray-500">{data.total} popisků{data.tab === 'review' ? ' – nejméně jisté páry nahoře' : ''}</div>
+	<div class="text-xs text-gray-500">
+		{data.tab === 'products' ? `${data.total} produktů – podle zásoby` : `${data.total} popisků${data.tab === 'review' ? ' – nejméně jisté páry nahoře' : ''}`}
+	</div>
 
+	{#if data.tab === 'products'}
+		<div class="flex flex-wrap gap-1.5">
+			{#each FILTERS as [f, label] (f)}
+				<button class="rounded-full px-3 py-1 text-xs font-bold {data.f === f ? 'bg-amber-500 text-black' : 'bg-gray-800 text-gray-300'}" onclick={() => nav({ f, p: null })}>{label}</button>
+			{/each}
+		</div>
+		<div class="flex flex-col gap-2">
+			{#each data.groups as g (g.key)}
+				{@const one = sameLabel(g.variants)}
+				<div class="rounded-2xl bg-gray-900 p-3">
+					<div class="flex flex-wrap items-baseline gap-2">
+						<div class="min-w-0 flex-1 text-sm font-black text-white">{g.name}</div>
+						<div class="text-xs text-gray-400">{g.variants.length > 1 ? `${g.variants.length} příchutí · ` : ''}<b class="text-white">{g.stock}</b> ks skladem</div>
+					</div>
+					{#if one}
+						{@const v = g.variants[0]}
+						<div class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs {v.status === 'confirmed' ? 'bg-emerald-950' : v.status ? 'bg-amber-950' : 'bg-gray-950'}">
+							<span class="min-w-0 flex-1">
+								{#if v.labelId}
+									<span class="text-gray-400">popisek:</span> <b class="text-white">{v.labelTitle}</b>
+									{#if v.status === 'confirmed'}<span class="text-emerald-400">✔ potvrzeno</span>{:else}<span class="font-bold text-amber-300">návrh {Math.round((v.score ?? 0) * 100)} %</span>{/if}
+								{:else}<span class="text-gray-500">bez popisku</span>{/if}
+							</span>
+							{#if v.status === 'suggested'}
+								<form method="POST" action="?/confirm" use:enhance>
+									<input type="hidden" name="products" value={g.variants.map((x) => x.id).join(',')} />
+									<button class="rounded bg-emerald-700 px-2 py-1 font-black">✓ Potvrdit</button>
+								</form>
+							{/if}
+							<button class="rounded bg-gray-700 px-2 py-1 font-bold" onclick={() => (picking = { productId: v.id, name: g.name, labelId: v.labelId })}
+								>{v.labelId ? 'Změnit' : 'Vybrat popisek'}</button
+							>
+							<button class="rounded bg-gray-800 px-2 py-1" onclick={() => ((adding2 = { productId: v.id, name: g.name }), (upMsg = ''))}>⬆ Nahrát nový</button>
+						</div>
+					{:else}
+						<div class="mt-1.5 flex flex-col gap-1">
+							{#each g.variants as v (v.id)}
+								<div class="flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 text-xs {v.status === 'confirmed' ? 'bg-emerald-950' : v.status ? 'bg-amber-950' : 'bg-gray-950'}">
+									<span class="w-40 truncate font-bold text-gray-200" title={v.name}>{v.label ?? v.name}</span>
+									<span class="w-12 text-right text-gray-500">{v.stock} ks</span>
+									<span class="min-w-0 flex-1 truncate">{#if v.labelId}<b>{v.labelTitle}</b> {v.status === 'confirmed' ? '✔' : `· návrh ${Math.round((v.score ?? 0) * 100)} %`}{:else}<span class="text-gray-500">bez popisku</span>{/if}</span>
+									{#if v.status === 'suggested'}
+										<form method="POST" action="?/confirm" use:enhance>
+											<input type="hidden" name="products" value={v.id} />
+											<button class="rounded bg-emerald-700 px-1.5 font-black">✓</button>
+										</form>
+									{/if}
+									<button class="rounded bg-gray-700 px-2 py-0.5 font-bold" onclick={() => (picking = { productId: v.id, name: v.name, labelId: v.labelId })}>{v.labelId ? 'Změnit' : 'Vybrat'}</button>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+			{:else}
+				<div class="rounded-2xl bg-gray-900 p-6 text-center text-gray-500">Nic tu není 👍</div>
+			{/each}
+		</div>
+	{:else}
 	<div class="grid gap-3 lg:grid-cols-2">
 		{#each data.labels as l (l.id)}
 			{@const suggested = l.links.filter((x) => x.status === 'suggested')}
@@ -218,6 +321,7 @@
 			</div>
 		{/each}
 	</div>
+	{/if}
 
 	{#if data.pages > 1}
 		<div class="flex items-center justify-center gap-2">
@@ -227,3 +331,40 @@
 		</div>
 	{/if}
 </div>
+
+{#if picking}
+	<LabelPicker
+		productId={picking.productId}
+		productName={picking.name}
+		currentId={picking.labelId}
+		size={data.size}
+		linkUrl="/admin/popisky/link"
+		onpicked={() => ((picking = null), invalidateAll())}
+		onclose={() => (picking = null)}
+	/>
+{/if}
+
+{#if adding2}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+		<form class="flex w-full max-w-xl flex-col gap-2 rounded-2xl border border-gray-700 bg-gray-900 p-4 text-sm" onsubmit={upload}>
+			<div class="flex items-center gap-2">
+				<div class="flex-1 text-lg font-black">➕ Nový popisek</div>
+				<button type="button" class="rounded bg-gray-800 px-2 py-1 text-xs" onclick={() => (adding2 = null)}>✕</button>
+			</div>
+			{#if adding2.name}<div class="text-xs text-gray-400">rovnou pro: <b class="text-white">{adding2.name}</b></div>{/if}
+			<label class="flex flex-col gap-1 rounded-lg bg-gray-950 p-3">
+				<span class="font-bold">Nahrát soubor ze Wordu (.docx) nebo LibreOffice (.odt)</span>
+				<input type="file" name="file" accept=".docx,.odt" class="text-xs" />
+				<span class="text-[11px] text-gray-500">Uloží se do složky popisy/nahrane a dá se pak upravit tady v adminu.</span>
+			</label>
+			<div class="text-center text-xs text-gray-500">– nebo napiš text –</div>
+			<textarea name="text" rows="8" class="rounded-lg bg-gray-950 p-2 font-mono text-xs" placeholder={PLACEHOLDER} bind:value={upText}></textarea>
+			<div class="text-[11px] text-gray-500">Jeden odstavec na řádek, první řádek je název. Tučně: **Složení:**</div>
+			{#if adding2.productId}
+				<label class="flex items-center gap-2 text-xs"><input type="checkbox" bind:checked={upGroup} /> i pro ostatní příchutě tohoto produktu</label>
+			{/if}
+			{#if upMsg}<div class="rounded p-2 text-xs font-bold {upMsg.startsWith('✔') ? 'bg-emerald-950 text-emerald-300' : 'bg-red-950 text-red-300'}">{upMsg}</div>{/if}
+			<button class="rounded-lg bg-teal-700 py-2 font-black" disabled={upBusy}>{upBusy ? 'Ukládám…' : 'Přidat popisek'}</button>
+		</form>
+	</div>
+{/if}

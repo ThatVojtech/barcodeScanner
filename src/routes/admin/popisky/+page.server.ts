@@ -11,6 +11,7 @@ import {
 	labelsDir,
 	norm,
 	parasToText,
+	productLabelOverview,
 	removeLink,
 	setLink,
 	suggestLinks,
@@ -18,12 +19,33 @@ import {
 } from '$lib/server/labels';
 
 const PAGE = 30;
-type Tab = 'review' | 'confirmed' | 'unlinked' | 'all';
+type Tab = 'products' | 'review' | 'confirmed' | 'unlinked' | 'all';
+type Filter = 'none' | 'suggested' | 'confirmed' | 'all';
 
 export const load = async ({ url }) => {
-	const tab = (['review', 'confirmed', 'unlinked', 'all'].includes(url.searchParams.get('tab') ?? '') ? url.searchParams.get('tab') : 'review') as Tab;
+	const tab = (['products', 'review', 'confirmed', 'unlinked', 'all'].includes(url.searchParams.get('tab') ?? '') ? url.searchParams.get('tab') : 'products') as Tab;
 	const q = (url.searchParams.get('q') ?? '').trim();
 	const page = Math.max(0, Number(url.searchParams.get('p')) || 0);
+	const counts = await labelCounts();
+
+	if (tab === 'products') {
+		const fq = url.searchParams.get('f');
+		const f = (['none', 'suggested', 'confirmed', 'all'].includes(fq ?? '') ? fq : counts.suggested ? 'suggested' : 'none') as Filter;
+		const groups = await productLabelOverview({ q, filter: f });
+		return {
+			tab,
+			f,
+			q,
+			page,
+			pages: Math.ceil(groups.length / 40),
+			total: groups.length,
+			counts,
+			dir: labelsDir(),
+			size: labelPrintSize(),
+			labels: [],
+			groups: groups.slice(page * 40, (page + 1) * 40)
+		};
+	}
 
 	const [all, links] = await Promise.all([
 		db.select().from(labels),
@@ -70,7 +92,9 @@ export const load = async ({ url }) => {
 		page,
 		pages: Math.ceil(list.length / PAGE),
 		total: list.length,
-		counts: await labelCounts(),
+		f: null,
+		groups: [],
+		counts,
 		dir: labelsDir(),
 		size: labelPrintSize(),
 		labels: list.slice(page * PAGE, (page + 1) * PAGE).map((l) => ({

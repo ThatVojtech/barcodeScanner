@@ -5,6 +5,7 @@
 	 */
 	import { ok, error } from '$lib/feedback.svelte';
 	import { labelPng, renderLabel, type LabelPara, type LabelSize } from '$lib/labelRender';
+	import LabelPicker from '$lib/components/LabelPicker.svelte';
 
 	type Item = { productId: number; name: string; qty: number; picked: number; labelId: number; title: string; paras: LabelPara[]; confirmed: boolean };
 	let { orderId, orderNumber, onclose }: { orderId: number; orderNumber: string; onclose: () => void } = $props();
@@ -15,6 +16,9 @@
 	let msg = $state('');
 	let busy = $state(false);
 	let show = $state<number | null>(null);
+	let without = $state<{ productId: number; name: string; qty: number }[]>([]);
+	/** product whose label is being changed / chosen */
+	let picking = $state<{ productId: number; name: string; labelId: number | null } | null>(null);
 
 	async function load() {
 		try {
@@ -24,7 +28,10 @@
 				return;
 			}
 			size = r.size;
-			items = (r.items as Item[]).map((i) => ({ ...i, on: true, copies: i.qty }));
+			// keep what was ticked / typed when reloading after a change
+			const prev = new Map((items ?? []).map((i) => [i.productId, i]));
+			items = (r.items as Item[]).map((i) => ({ ...i, on: prev.get(i.productId)?.on ?? true, copies: prev.get(i.productId)?.copies ?? i.qty }));
+			without = r.without ?? [];
 		} catch (e) {
 			err = 'Chyba spojení: ' + (e as Error).message;
 		}
@@ -81,9 +88,10 @@
 		<div class="rounded-lg bg-red-900/60 p-2 text-sm font-bold text-red-200">{err}</div>
 	{:else if !items}
 		<div class="p-4 text-center text-sm text-gray-400">Načítám…</div>
-	{:else if !items.length}
-		<div class="rounded-lg bg-gray-900 p-3 text-sm text-gray-300">Žádný produkt v této objednávce nemá český popisek.</div>
 	{:else}
+		{#if !items.length}
+			<div class="rounded-lg bg-gray-900 p-3 text-sm text-gray-300">Žádný produkt v této objednávce zatím nemá český popisek – vyber ho níže.</div>
+		{/if}
 		<div class="text-[11px] text-gray-400">Zaškrtni, co polepit, a kolik kusů. Když je část už polepená, sniž počet.</div>
 		{#each items as it (it.productId)}
 			<div class="flex flex-col gap-1.5 rounded-lg p-2 {it.on ? 'bg-gray-900 ring-1 ring-amber-500/50' : 'bg-gray-900/50'}">
@@ -97,6 +105,10 @@
 							popisek: {it.title}{it.confirmed ? '' : ' · ⚠ neověřený pár'} · <span class="underline">{show === it.productId ? 'skrýt' : 'ukázat'}</span>
 						</div>
 					</button>
+					<button
+						class="shrink-0 rounded-lg bg-gray-800 px-2 py-1.5 text-[11px] font-bold text-amber-300"
+						onclick={() => (picking = { productId: it.productId, name: it.name, labelId: it.labelId })}>Změnit</button
+					>
 				</div>
 				{#if it.on}
 					<div class="flex items-center gap-1.5">
@@ -115,11 +127,35 @@
 			</div>
 		{/each}
 
+		{#if without.length}
+			<div class="mt-1 text-[11px] font-bold text-gray-400">Bez popisku</div>
+			{#each without as w (w.productId)}
+				<div class="flex items-center gap-2 rounded-lg bg-gray-900/50 p-2">
+					<div class="min-w-0 flex-1 text-xs leading-tight text-gray-300">{w.name}</div>
+					<button
+						class="shrink-0 rounded-lg bg-gray-800 px-2 py-1.5 text-[11px] font-bold text-amber-300"
+						onclick={() => (picking = { productId: w.productId, name: w.name, labelId: null })}>+ Vybrat popisek</button
+					>
+				</div>
+			{/each}
+		{/if}
+
 		{#if msg}
 			<div class="rounded-lg p-2 text-sm font-bold {msg.startsWith('✔') ? 'bg-emerald-900/60 text-emerald-200' : 'bg-red-900/60 text-red-200'}">{msg}</div>
 		{/if}
-		<button class="btn mt-auto bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total} onclick={print}>
+		<button class="btn mt-auto shrink-0 bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total} onclick={print}>
 			{busy ? 'Posílám na tiskárnu…' : total ? `🖨 Tisknout ${total} ks popisků` : 'Nic není vybráno'}
 		</button>
 	{/if}
 </div>
+
+{#if picking && size}
+	<LabelPicker
+		productId={picking.productId}
+		productName={picking.name}
+		currentId={picking.labelId}
+		{size}
+		onpicked={() => ((picking = null), load())}
+		onclose={() => (picking = null)}
+	/>
+{/if}

@@ -269,13 +269,12 @@
 			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
 				👤 {order.customerName}
 			</button>
-			{#if data.cardEnabled || data.glsEnabled || data.packetaEnabled || data.labelCount}
+			{#if activeItems.length}
 				<div class="mt-0.5 flex flex-wrap gap-1">
-					{#if data.labelCount}
-						<button class="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-black text-black" onclick={() => (labelsOpen = true)}
-							>🏷 Popisky ({data.labelCount})</button
-						>
-					{/if}
+					<button
+						class="rounded px-2 py-0.5 text-[11px] font-black {data.labelCount ? 'bg-amber-500 text-black' : 'bg-gray-800 text-gray-300'}"
+						onclick={() => (labelsOpen = true)}>🏷 Popisky{data.labelCount ? ` (${data.labelCount})` : ''}</button
+					>
 					{#if carrier.kind === 'pickup'}
 						<span class="rounded bg-gray-800 px-2 py-0.5 text-[11px] font-black text-gray-200">🏪 Osobní odběr – bez štítku</span>
 					{:else if data.glsEnabled || data.packetaEnabled}

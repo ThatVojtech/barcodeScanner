@@ -40,9 +40,10 @@
 	}
 </script>
 
-<div class="mx-auto flex max-w-5xl flex-col gap-3 p-4">
+<svelte:head><title>Docházka – WMS Admin</title></svelte:head>
+
+<div class="flex flex-col gap-3">
 	<div class="flex flex-wrap items-center gap-2">
-		<a href="/admin" class="rounded-lg bg-gray-800 px-3 py-1.5 font-black">←</a>
 		<h1 class="flex-1 text-2xl font-black">🕘 Docházka</h1>
 		<button class="rounded-lg bg-gray-800 px-3 py-1.5 font-black" onclick={() => shiftMonth(-1)}>‹</button>
 		<span class="min-w-36 text-center font-black capitalize">{monthName(data.month)}</span>

@@ -1,0 +1,107 @@
+<script lang="ts">
+	let { data } = $props();
+	const label = (a: string) => data.actionLabels[a] ?? a;
+
+	// Per-operator summary: code -> { action -> count }
+	const summaryByOp = $derived.by(() => {
+		const m = new Map<string, Record<string, number>>();
+		for (const s of data.summary) {
+			const k = s.code ?? '—';
+			m.set(k, { ...(m.get(k) ?? {}), [s.action]: s.n });
+		}
+		return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+	});
+	const csvHref = $derived(
+		`/admin/log.csv?${new URLSearchParams({ op: data.filter.op, action: data.filter.action, from: data.filter.from, to: data.filter.to })}`
+	);
+	const fmtDetails = (d: string | null) => {
+		if (!d) return '';
+		try {
+			const o = JSON.parse(d);
+			return typeof o === 'object' ? Object.entries(o).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : String(o);
+		} catch {
+			return d;
+		}
+	};
+</script>
+
+<svelte:head><title>Aktivita – WMS Admin</title></svelte:head>
+
+<div class="flex flex-col gap-4 text-sm">
+	<div>
+		<h1 class="text-2xl font-black">Aktivita</h1>
+		<p class="text-xs text-gray-400">Kdo co dělal – pípnutí, objednávky, příjemky, prodeje. Filtr a export do CSV.</p>
+	</div>
+	<!-- Filters -->
+	<section class="flex flex-col gap-3 rounded-2xl bg-gray-900 p-4">
+		<h2 class="text-lg font-black">Aktivita</h2>
+		<form method="GET" class="flex flex-wrap items-end gap-2 text-xs">
+			<label class="flex flex-col gap-0.5">Od<input class="inp py-1 text-sm" type="date" name="from" value={data.filter.from} /></label>
+			<label class="flex flex-col gap-0.5">Do<input class="inp py-1 text-sm" type="date" name="to" value={data.filter.to} /></label>
+			<label class="flex flex-col gap-0.5">Skladník
+				<select class="inp py-1 text-sm" name="op">
+					<option value="">Všichni</option>
+					{#each data.operators as op}<option value={op.code} selected={data.filter.op === op.code}>{op.code} – {op.name}</option>{/each}
+				</select>
+			</label>
+			<label class="flex flex-col gap-0.5">Akce
+				<select class="inp py-1 text-sm" name="action">
+					<option value="">Vše</option>
+					{#each Object.entries(data.actionLabels) as [k, v]}<option value={k} selected={data.filter.action === k}>{v}</option>{/each}
+				</select>
+			</label>
+			<button class="btn bg-gray-700 px-3 py-1.5 text-xs">Filtrovat</button>
+			<a class="btn bg-gray-800 px-3 py-1.5 text-xs" href={csvHref}>Export CSV</a>
+		</form>
+
+		<!-- Summary -->
+		{#if summaryByOp.length}
+			<div class="overflow-x-auto">
+				<table class="w-full text-left text-xs">
+					<thead class="text-gray-400">
+						<tr>
+							<th class="py-1">Skladník</th><th>Pípnutí</th><th>Dokončené obj.</th><th>Záměny</th><th>Vyřazení</th><th>Příjemky</th><th>Prodeje</th><th>EAN změny</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each summaryByOp as [code, s]}
+							<tr class="border-t border-gray-800">
+								<td class="py-1 font-mono font-bold">{code}</td>
+								<td>{s.pick_scan ?? 0}</td>
+								<td>{s.order_complete ?? 0}</td>
+								<td>{s.pick_swap ?? 0}</td>
+								<td>{s.pick_remove ?? 0}</td>
+								<td>{s.receiving ?? 0}</td>
+								<td>{s.pos_sale ?? 0}</td>
+								<td>{(s.ean_add ?? 0) + (s.ean_edit ?? 0) + (s.ean_delete ?? 0)}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+
+		<!-- Log -->
+		<div class="overflow-x-auto">
+			<table class="w-full text-left text-xs">
+				<thead class="text-gray-400">
+					<tr><th class="py-1">Čas</th><th>Kdo</th><th>Akce</th><th>Objednávka / doklad</th><th>Detail</th></tr>
+				</thead>
+				<tbody>
+					{#each data.logs as l (l.id)}
+						<tr class="border-t border-gray-800 align-top">
+							<td class="py-1 whitespace-nowrap text-gray-400">{l.time}</td>
+							<td class="font-mono font-bold">{l.operatorCode ?? '—'}</td>
+							<td class="whitespace-nowrap">{label(l.action)}</td>
+							<td class="font-mono">{l.ref ?? ''}</td>
+							<td class="text-gray-300">{fmtDetails(l.details)}</td>
+						</tr>
+					{:else}
+						<tr><td colspan="5" class="py-2 text-gray-500">Žádné záznamy pro tento filtr.</td></tr>
+					{/each}
+				</tbody>
+			</table>
+			{#if data.logs.length === 500}<div class="mt-1 text-[11px] text-gray-500">Zobrazeno posledních 500 záznamů – zúži filtr nebo použij export CSV.</div>{/if}
+		</div>
+	</section>
+</div>
