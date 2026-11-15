@@ -4,6 +4,7 @@
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
 	import OrderShipping from '$lib/components/OrderShipping.svelte';
+	import { carrierOf } from '$lib/carrier';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -43,6 +44,7 @@
 	let shortConfirm = $state(false);
 	let contactOpen = $state(false);
 	let shipOpen = $state(false);
+	const carrier = $derived(carrierOf((order.extraLines ?? []).map((l) => l.text)));
 	let shipCount = $state(data.shipmentCount);
 
 	// Positions: shown on each line; a product without one asks "Kde je zboží?" right after its scan
@@ -265,12 +267,31 @@
 			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
 				👤 {order.customerName}
 			</button>
-			{#if data.cardEnabled || data.glsEnabled}
+			{#if data.cardEnabled || data.glsEnabled || data.packetaEnabled}
 				<div class="mt-0.5 flex flex-wrap gap-1">
-					{#if data.glsEnabled}
+					{#if carrier.kind === 'pickup'}
+						<span class="rounded bg-gray-800 px-2 py-0.5 text-[11px] font-black text-gray-200">🏪 Osobní odběr – bez štítku</span>
+					{:else if data.glsEnabled || data.packetaEnabled}
 						<button
-							class="rounded px-2 py-0.5 text-[11px] font-black {shipCount ? 'bg-emerald-900/70 text-emerald-200' : 'bg-sky-700 text-white'}"
-							onclick={() => (shipOpen = true)}>{shipCount ? '🚚 Zásilka GLS ✔' : '🚚 Štítek GLS'}</button
+							class="rounded px-2 py-0.5 text-[11px] font-black {shipCount
+								? 'bg-emerald-900/70 text-emerald-200'
+								: carrier.kind === 'packeta'
+									? 'bg-red-700 text-white'
+									: carrier.kind === 'gls'
+										? 'bg-sky-700 text-white'
+										: 'bg-gray-700 text-white'}"
+							onclick={() => (shipOpen = true)}
+							>{carrier.kind === 'packeta'
+								? shipCount
+									? '📦 Zásilkovna ✔'
+									: '📦 Štítek Zásilkovna'
+								: carrier.kind === 'gls'
+									? shipCount
+										? '🚚 Zásilka GLS ✔'
+										: '🚚 Štítek GLS'
+									: shipCount
+										? '🚚 Zásilka ✔'
+										: '🚚 Doprava'}</button
 						>
 					{/if}
 					{#if !data.cardEnabled}

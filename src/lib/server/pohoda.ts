@@ -796,6 +796,16 @@ export type OrderAddress = { company: string; name: string; street: string; city
 export type OrderContact = { billing: OrderAddress; delivery: OrderAddress | null; phones: string[]; email: string };
 
 /** Customer's contact from the order in Pohoda (read-only): billing + delivery address, phones, e-mail */
+/** Texts of the order's non-product lines (Doprava, payment…), all of them – also already delivered ones */
+export async function pohodaOrderExtraTexts(pohodaOrderId: number): Promise<string[]> {
+	const inner = await fetchPohodaOrderRaw(pohodaOrderId);
+	if (!inner) throw new Error('Objednávka v Pohodě není (smazaná?)');
+	return [...inner.matchAll(/<ord:orderItem>([\s\S]*?)<\/ord:orderItem>/g)]
+		.filter((m) => !m[1].includes('<ord:stockItem>'))
+		.map((m) => decodeXml(m[1].match(/<ord:text>([^<]*)<\/ord:text>/)?.[1] ?? '').trim())
+		.filter(Boolean);
+}
+
 export async function pohodaOrderContact(pohodaOrderId: number): Promise<OrderContact> {
 	const inner = await fetchPohodaOrderRaw(pohodaOrderId);
 	if (!inner) throw new Error('Objednávka v Pohodě není (smazaná?)');
