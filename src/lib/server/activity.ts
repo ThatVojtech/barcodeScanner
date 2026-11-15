@@ -3,6 +3,9 @@ import { activityLog } from './db/schema';
 
 export const ACTION_LABELS: Record<string, string> = {
 	login: 'Přihlášení',
+	shift_start: 'Příchod do práce',
+	shift_end: 'Odchod z práce',
+	shift_edit: 'Docházka upravena v adminu',
 	invoice: 'Faktura z výdejky',
 	labels_print: 'Tisk českých popisků',
 	order_prices: 'Ceny objednávky na míru',

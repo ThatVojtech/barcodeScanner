@@ -11,7 +11,35 @@
 	let { children } = $props();
 
 	let pohodaStatus = $state<{ online: boolean; pendingCount: number } | null>(null);
-	let me = $state<{ operator: { code: string; name: string } | null; hasOperators: boolean } | null>(null);
+	let me = $state<{ operator: { code: string; name: string } | null; hasOperators: boolean; shiftStart?: string | null } | null>(null);
+	/** menu under the initials: lock / end of the working day */
+	let menu = $state(false);
+	let endArmed = $state(false);
+	let bye = $state('');
+	let now = $state(Date.now());
+	const hm = (d: Date) => d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
+	const dur = (ms: number) => {
+		const m = Math.max(0, Math.round(ms / 60000));
+		return `${Math.floor(m / 60)} h ${m % 60} min`;
+	};
+	async function endDay() {
+		if (!endArmed) {
+			endArmed = true;
+			setTimeout(() => (endArmed = false), 5000);
+			return;
+		}
+		try {
+			const r = await (await fetch('/api/auth/end-shift', { method: 'POST' })).json();
+			bye = r.start && r.end ? `Odpracováno dnes ${dur(new Date(r.end).getTime() - new Date(r.start).getTime())} (${hm(new Date(r.start))}–${hm(new Date(r.end))}). Hezký večer! 👋` : 'Hezký večer! 👋';
+		} catch {
+			bye = 'Chyba spojení – zkus to znovu';
+			return;
+		}
+		menu = false;
+		endArmed = false;
+		if (me) me.operator = null;
+		setTimeout(() => (bye = ''), 8000);
+	}
 
 	// The PIN lock applies to the PDA app, not to the admin pages on the PC
 	const isAdminArea = $derived(page.url.pathname.startsWith('/admin') || page.url.pathname === '/device');
@@ -34,6 +62,7 @@
 	function logout() {
 		navigator.sendBeacon('/api/auth/logout');
 		if (me) me.operator = null;
+		menu = false;
 	}
 
 	onMount(() => {
@@ -42,6 +71,7 @@
 		const id = setInterval(() => {
 			checkStatus();
 			checkMe();
+			now = Date.now();
 		}, 10000);
 		// Screen locked / app hidden -> log out; PIN is required again after unlocking
 		const onVis = () => {
@@ -99,16 +129,37 @@
 <svelte:window {onkeydown} onpointerdown={unlockAudio} />
 
 {#if locked}
-	<PinLock hasOperators={me?.hasOperators ?? true} onlogin={(op) => (me = { operator: op, hasOperators: true })} />
+	<PinLock hasOperators={me?.hasOperators ?? true} onlogin={(op) => ((me = { operator: op, hasOperators: true }), checkMe())} />
+	{#if bye}
+		<div class="fixed inset-x-2 top-2 z-[60] rounded-xl bg-emerald-800 p-3 text-center text-sm font-black text-white">{bye}</div>
+	{/if}
 {:else if me?.operator && !isAdminArea}
 	<button
 		type="button"
 		class="fixed right-1 bottom-1 z-20 rounded-full bg-gray-800/90 px-2 py-0.5 text-[11px] font-black text-gray-200"
-		title="Odhlásit"
-		onclick={logout}
+		title="Pauza / konec směny"
+		onclick={() => ((menu = !menu), (endArmed = false), (now = Date.now()))}
 	>
-		👤 {me.operator.code} ⏏
+		👤 {me.operator.code}
 	</button>
+	{#if menu}
+		<button type="button" class="fixed inset-0 z-40 bg-black/60" aria-label="Zavřít" onclick={() => (menu = false)}></button>
+		<div class="fixed right-1 bottom-8 left-1 z-50 flex flex-col gap-2 rounded-2xl border border-gray-700 bg-gray-900 p-3">
+			<div class="text-sm font-black text-white">👤 {me.operator.name}</div>
+			<div class="text-xs text-gray-300">
+				{#if me.shiftStart}
+					V práci od <b class="text-white">{hm(new Date(me.shiftStart))}</b> · {dur(now - new Date(me.shiftStart).getTime())}
+				{:else}
+					Docházka neběží
+				{/if}
+			</div>
+			<button type="button" class="btn bg-gray-700 py-3 text-base font-black" onclick={logout}>🔒 Zamknout (pauza)</button>
+			<button type="button" class="btn py-3 text-base font-black {endArmed ? 'bg-red-600' : 'bg-amber-600 text-black'}" onclick={endDay}>
+				{endArmed ? 'Opravdu končíš? Ťukni znovu' : '🏠 Končím – jdu domů'}
+			</button>
+			<button type="button" class="btn bg-gray-800 py-2 text-sm" onclick={() => (menu = false)}>Zpět</button>
+		</div>
+	{/if}
 {/if}
 
 <div class="flex min-h-dvh flex-col">

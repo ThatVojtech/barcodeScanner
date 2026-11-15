@@ -158,6 +158,13 @@
 		<p class="text-xs text-gray-400">
 			{data.contacts.count} kontaktů z objednávek (doplňují se při každém „⟳ Pohoda“ ve vychystávání). Firma se v telefonu ukáže jako „Firma Jméno Příjmení“.
 		</p>
+		<div class="flex flex-wrap items-center gap-2">
+			<a href="/admin/kontakty.vcf" download class="rounded-lg bg-sky-600 px-3 py-2 text-sm font-black text-white">⬇ Stáhnout všechny kontakty (.vcf)</a>
+			<span class="text-xs text-gray-400">jeden soubor – v telefonu ho otevři a dej Importovat (nebo do Outlooku / Google kontaktů). Bez dalšího přihlašování.</span>
+		</div>
+		<p class="text-xs text-gray-400">
+			Průběžná synchronizace do telefonu přes aplikaci DAVx⁵ (adresa níže <b>není pro prohlížeč</b> – chce uživatele <b>i heslo</b>):
+		</p>
 		<div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg bg-gray-950 p-2.5 text-sm">
 			<span class="text-gray-400">Adresa</span><span class="font-mono font-bold break-all select-all">{data.contacts.url}</span>
 			<span class="text-gray-400">Uživatel</span><span class="font-mono font-bold select-all">{data.contacts.user}</span>
@@ -171,7 +178,12 @@
 		</ol>
 	</section>
 
-	<!-- Label printer: Zebra on the warehouse PC via the print agent -->
+	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
+		<h2 class="text-lg font-black">Docházka</h2>
+		<p class="text-sm text-gray-400">Pracovní doba skladníků: příchod = první přihlášení PINem, odchod = „Končím – jdu domů“ na čtečce.</p>
+		<a href="/admin/dochazka" class="self-start rounded-lg bg-emerald-700 px-3 py-2 text-sm font-black text-white">🕘 Docházka skladníků</a>
+	</section>
+
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
 		<h2 class="text-lg font-black">Pozice ve skladu</h2>
 		<p class="text-sm text-gray-400">QR štítky na regály (jeden na regál a patro / polici). Po naskenování čtečka ukáže místo na mapě.</p>

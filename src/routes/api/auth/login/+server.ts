@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { OPERATOR_COOKIE, deleteSession, loginWithPin, logActivity } from '$lib/server/auth';
+import { ensureShift } from '$lib/server/shifts';
 
 export const POST = async ({ request, cookies }) => {
 	const { pin, auto } = await request.json().catch(() => ({ pin: '', auto: false }));
@@ -18,5 +19,7 @@ export const POST = async ({ request, cookies }) => {
 		maxAge: 60 * 60 * 24
 	});
 	await logActivity(res.operator, 'login');
-	return json({ ok: true, operator: { code: res.operator.code, name: res.operator.name } });
+	// the first login of the day starts the working time (later logins after the screen lock just continue it)
+	const { shift, started } = await ensureShift(res.operator).catch(() => ({ shift: null, started: false }));
+	return json({ ok: true, operator: { code: res.operator.code, name: res.operator.name }, shiftStart: shift?.startAt ?? null, shiftStarted: started });
 };

@@ -143,6 +143,19 @@ const initPromise = pglite
 			operator_code varchar(16),
 			created_at timestamp NOT NULL DEFAULT now()
 		);
+		CREATE TABLE IF NOT EXISTS work_shifts (
+			id serial PRIMARY KEY,
+			operator_id integer NOT NULL,
+			operator_code varchar(16) NOT NULL,
+			start_at timestamp NOT NULL,
+			end_at timestamp,
+			end_kind varchar(8),
+			edited boolean NOT NULL DEFAULT false,
+			note text,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS work_shifts_start_idx ON work_shifts (start_at);
+		CREATE INDEX IF NOT EXISTS work_shifts_open_idx ON work_shifts (operator_id) WHERE end_at IS NULL;
 		CREATE TABLE IF NOT EXISTS labels (
 			id serial PRIMARY KEY,
 			source text NOT NULL UNIQUE,

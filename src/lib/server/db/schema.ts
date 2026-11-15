@@ -424,6 +424,25 @@ export const sessions = pgTable('sessions', {
 	lastSeen: timestamp('last_seen').notNull().defaultNow()
 });
 
+/** Working time: a shift starts with the first PIN login, ends with "Končím – jdu domů" on the scanner */
+export const workShifts = pgTable(
+	'work_shifts',
+	{
+		id: serial('id').primaryKey(),
+		operatorId: integer('operator_id').notNull(),
+		operatorCode: varchar('operator_code', { length: 16 }).notNull(),
+		startAt: timestamp('start_at').notNull(),
+		endAt: timestamp('end_at'),
+		/** manual = the worker ended it, auto = forgotten (closed at the last activity), admin = set in the admin */
+		endKind: varchar('end_kind', { length: 8 }),
+		/** times changed in the admin */
+		edited: boolean('edited').notNull().default(false),
+		note: text('note'),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [index('work_shifts_start_idx').on(t.startAt)]
+);
+
 export const activityLog = pgTable(
 	'activity_log',
 	{
