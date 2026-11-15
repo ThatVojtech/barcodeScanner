@@ -1,15 +1,18 @@
 /**
- * Label printing on the Zebra GK420d, which hangs on USB at the warehouse PC.
+ * Label printing at the warehouse PC: shipping labels on the Zebra GK420d (raw ZPL), Czech product
+ * labels on the TJ45 (a PNG picture printed through the Windows driver, kind 'png').
  * The server only keeps a queue; the print agent on that PC (PowerShell, see /admin) asks every
- * ~2 s for the next job and sends it raw to the printer. Connections go only PC → Mac.
+ * ~2 s for the next job. Connections go only PC → Mac. An older agent (without 'png' in caps)
+ * never gets picture jobs – it would send them raw to the Zebra.
  */
-import { and, asc, desc, eq, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, or } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { db } from './db';
 import { printJobs } from './db/schema';
 
-let agentSeen: { at: Date; printer: string | null; host: string | null } | null = null;
+type AgentInfo = { printer: string | null; host: string | null; caps?: string | null; labelPrinter?: string | null; labelDpi?: number | null };
+let agentSeen: ({ at: Date } & AgentInfo) | null = null;
 export const printAgentSeen = () => agentSeen;
 
 export function agentTokenOk(token: string | null) {
@@ -25,14 +28,32 @@ export async function queueZpl(title: string, zpl: string) {
 	return job;
 }
 
+/** Picture label for the label printer (TJ45): PNG base64, size in mm, number of copies */
+export async function queuePng(title: string, p: { png: string; wMm: number; hMm: number; copies: number }) {
+	const [job] = await db
+		.insert(printJobs)
+		.values({ title, kind: 'png', data: JSON.stringify({ png: p.png, w: p.wMm, h: p.hMm, copies: p.copies }) })
+		.returning();
+	return job;
+}
+
+/** dpi of the label printer as the agent reported it (the picture is drawn for it) */
+export const labelPrinterDpi = () => (agentSeen?.labelDpi && agentSeen.labelDpi >= 150 && agentSeen.labelDpi <= 600 ? agentSeen.labelDpi : 203);
+
 /** Next job for the agent. A job taken but not confirmed within 2 minutes is handed out again (max 3×). */
-export async function takeNextJob(info: { printer: string | null; host: string | null }) {
+export async function takeNextJob(info: AgentInfo) {
 	agentSeen = { at: new Date(), ...info };
 	const stale = new Date(Date.now() - 120_000);
+	const kinds = (info.caps ?? '').split(',').includes('png') ? ['zpl', 'png'] : ['zpl'];
 	const [job] = await db
 		.select()
 		.from(printJobs)
-		.where(or(eq(printJobs.status, 'queued'), and(eq(printJobs.status, 'taken'), lt(printJobs.takenAt, stale), lt(printJobs.attempts, 3))))
+		.where(
+			and(
+				inArray(printJobs.kind, kinds),
+				or(eq(printJobs.status, 'queued'), and(eq(printJobs.status, 'taken'), lt(printJobs.takenAt, stale), lt(printJobs.attempts, 3)))
+			)
+		)
 		.orderBy(asc(printJobs.id))
 		.limit(1);
 	if (!job) return null;

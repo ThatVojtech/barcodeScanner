@@ -3,13 +3,15 @@
  * Kept ASCII-only, because Windows PowerShell 5.1 reads scripts without BOM in the local code page.
  */
 export function agentScript(servers: string[], token: string) {
-	return String.raw`# WMS print agent - prints shipping labels from the scanners on the Zebra (raw ZPL).
+	return String.raw`# WMS print agent - prints shipping labels from the scanners on the Zebra (raw ZPL)
+# and Czech product labels on the label printer TJ45 (a picture, through the Windows driver).
 # Asks the WMS server every 2 s for the next label. Only outgoing connections, nothing to open in the firewall.
 # Installed by install-wms-tisk.cmd, starts with Windows (Startup folder). Log: wms-tisk.log next to this file.
 
 $Servers = @(${servers.map((s) => `'${s}'`).join(', ')})
 $Token   = '${token}'
 $PrinterMatch = @('GK420', 'ZDesigner', 'Zebra')
+$LabelMatch   = @('TJ45', 'TJ-45', 'TJ 45', 'TJ4')
 
 $ErrorActionPreference = 'Stop'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -52,6 +54,60 @@ public static class RawPrinter {
 }
 '@
 
+Add-Type -AssemblyName System.Drawing
+
+function Find-LabelPrinter {
+	$all = Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name
+	foreach ($m in $LabelMatch) { $p = $all | Where-Object { $_ -like "*$m*" } | Select-Object -First 1; if ($p) { return $p } }
+	return $null
+}
+
+function Get-PrinterDpi($name) {
+	try {
+		$ps = New-Object System.Drawing.Printing.PrinterSettings
+		$ps.PrinterName = $name
+		$x = $ps.DefaultPageSettings.PrinterResolution.X
+		if ($x -gt 0) { return $x }
+	} catch {}
+	return 203
+}
+
+# prints a PNG label (job data: {"png":base64,"w":mm,"h":mm,"copies":n}) on the label printer, 1:1 to the page
+function Print-Png($printerName, $data, $title) {
+	$d = $data | ConvertFrom-Json
+	$bytes = [Convert]::FromBase64String([string]$d.png)
+	$ms = New-Object System.IO.MemoryStream(,$bytes)
+	$script:pngImg = [System.Drawing.Image]::FromStream($ms)
+	try {
+		$pd = New-Object System.Drawing.Printing.PrintDocument
+		$pd.PrinterSettings.PrinterName = $printerName
+		if (-not $pd.PrinterSettings.IsValid) { throw ('printer not valid: ' + $printerName) }
+		$pd.DocumentName = $title
+		$pd.PrintController = New-Object System.Drawing.Printing.StandardPrintController
+		$w = [int][Math]::Round([double]$d.w / 25.4 * 100)
+		$h = [int][Math]::Round([double]$d.h / 25.4 * 100)
+		$pd.DefaultPageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize('WMS label', $w, $h)
+		$pd.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
+		$pd.DefaultPageSettings.Landscape = $false
+		$script:pngLeft = [Math]::Max(1, [int]$d.copies)
+		$pd.add_PrintPage({
+			param($sender, $e)
+			$g = $e.Graphics
+			$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+			$g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+			$hx = [single]$e.PageSettings.HardMarginX
+			$hy = [single]$e.PageSettings.HardMarginY
+			$g.DrawImage($script:pngImg, [single](0 - $hx), [single](0 - $hy), [single]$e.PageBounds.Width, [single]$e.PageBounds.Height)
+			$script:pngLeft = $script:pngLeft - 1
+			$e.HasMorePages = ($script:pngLeft -gt 0)
+		})
+		$pd.Print()
+	} finally {
+		$script:pngImg.Dispose()
+		$ms.Dispose()
+	}
+}
+
 function Find-Printer {
 	$all = Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name
 	foreach ($m in $PrinterMatch) { $p = $all | Where-Object { $_ -like "*$m*" } | Select-Object -First 1; if ($p) { return $p } }
@@ -61,21 +117,31 @@ function Find-Printer {
 $headers = @{ 'x-agent-token' = $Token }
 $server = $Servers[0]
 $printer = Find-Printer
-Write-Log ("start, printer: " + $printer + ", server: " + $server)
+$labelPrinter = Find-LabelPrinter
+$labelDpi = if ($labelPrinter) { Get-PrinterDpi $labelPrinter } else { 203 }
+Write-Log ("start, printer: " + $printer + ", label printer: " + $labelPrinter + " (" + $labelDpi + " dpi), server: " + $server)
+Write-Log ("printers in Windows: " + ((Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name) -join ' | '))
 $lastError = ''
 
 while ($true) {
 	try {
 		if (-not $printer) { $printer = Find-Printer }
-		$q = '?printer=' + [uri]::EscapeDataString([string]$printer) + '&host=' + [uri]::EscapeDataString($env:COMPUTERNAME)
+		if (-not $labelPrinter) { $labelPrinter = Find-LabelPrinter; if ($labelPrinter) { $labelDpi = Get-PrinterDpi $labelPrinter } }
+		$q = '?printer=' + [uri]::EscapeDataString([string]$printer) + '&host=' + [uri]::EscapeDataString($env:COMPUTERNAME) +
+			'&caps=png&lprinter=' + [uri]::EscapeDataString([string]$labelPrinter) + '&ldpi=' + $labelDpi
 		$r = Invoke-RestMethod -Uri ($server + '/api/print-agent/next' + $q) -Headers $headers -TimeoutSec 15
 		$lastError = ''
 		if ($r.job) {
 			$job = $r.job
 			try {
-				if (-not $printer) { throw 'Zebra printer not found in Windows' }
-				$bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$job.data)
-				[RawPrinter]::Send($printer, [string]$job.title, $bytes)
+				if ($job.kind -eq 'png') {
+					if (-not $labelPrinter) { throw 'Label printer TJ45 not found in Windows' }
+					Print-Png $labelPrinter ([string]$job.data) ([string]$job.title)
+				} else {
+					if (-not $printer) { throw 'Zebra printer not found in Windows' }
+					$bytes = [System.Text.Encoding]::UTF8.GetBytes([string]$job.data)
+					[RawPrinter]::Send($printer, [string]$job.title, $bytes)
+				}
 				Write-Log ("printed #" + $job.id + " " + $job.title)
 				$body = @{ id = $job.id; ok = $true } | ConvertTo-Json
 			} catch {

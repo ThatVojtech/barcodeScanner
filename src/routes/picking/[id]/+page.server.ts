@@ -3,6 +3,7 @@ import { getOrder } from '$lib/server/wms';
 import { cardPaymentForOrder, comgateEnabled } from '$lib/server/comgate';
 import { glsEnabled } from '$lib/server/gls';
 import { packetaEnabled } from '$lib/server/packeta';
+import { labelsForProducts } from '$lib/server/labels';
 import { locationsOf } from '$lib/server/locations';
 import { db } from '$lib/server/db';
 import { shipments } from '$lib/server/db/schema';
@@ -18,6 +19,7 @@ export const load = async ({ params }) => {
 		locations: await locationsOf(order.items.map((i) => i.productId)),
 		glsEnabled: glsEnabled(),
 		packetaEnabled: packetaEnabled(),
+		labelCount: (await labelsForProducts(order.items.filter((i) => !i.removed).map((i) => i.productId))).length,
 		shipmentCount: (await db.select({ id: shipments.id }).from(shipments).where(and(eq(shipments.orderId, order.id), eq(shipments.status, 'created')))).length,
 		cardPaid: card?.status === 'PAID' ? { amount: card.price / 100, transId: card.transId } : null
 	};

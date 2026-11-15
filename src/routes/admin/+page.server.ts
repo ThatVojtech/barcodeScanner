@@ -61,7 +61,16 @@ export const load = async ({ url }) => {
 		printing: {
 			agent: (() => {
 				const a = printAgentSeen();
-				return a ? { ago: Math.round((Date.now() - a.at.getTime()) / 1000), printer: a.printer, host: a.host } : null;
+				return a
+					? {
+							ago: Math.round((Date.now() - a.at.getTime()) / 1000),
+							printer: a.printer,
+							host: a.host,
+							labelPrinter: a.labelPrinter ?? null,
+							labelDpi: a.labelDpi ?? null,
+							png: (a.caps ?? '').split(',').includes('png')
+						}
+					: null;
 			})(),
 			jobs: (await latestJobs(10)).map((j) => ({ ...j, time: pragueTime(j.createdAt) }))
 		},

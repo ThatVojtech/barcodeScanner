@@ -5,6 +5,7 @@
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
 	import OrderShipping from '$lib/components/OrderShipping.svelte';
 	import { carrierOf } from '$lib/carrier';
+	import LabelPrint from '$lib/components/LabelPrint.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -44,6 +45,7 @@
 	let shortConfirm = $state(false);
 	let contactOpen = $state(false);
 	let shipOpen = $state(false);
+	let labelsOpen = $state(false);
 	const carrier = $derived(carrierOf((order.extraLines ?? []).map((l) => l.text)));
 	let shipCount = $state(data.shipmentCount);
 
@@ -234,7 +236,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen && !labelsOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -267,8 +269,13 @@
 			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
 				👤 {order.customerName}
 			</button>
-			{#if data.cardEnabled || data.glsEnabled || data.packetaEnabled}
+			{#if data.cardEnabled || data.glsEnabled || data.packetaEnabled || data.labelCount}
 				<div class="mt-0.5 flex flex-wrap gap-1">
+					{#if data.labelCount}
+						<button class="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-black text-black" onclick={() => (labelsOpen = true)}
+							>🏷 Popisky ({data.labelCount})</button
+						>
+					{/if}
 					{#if carrier.kind === 'pickup'}
 						<span class="rounded bg-gray-800 px-2 py-0.5 text-[11px] font-black text-gray-200">🏪 Osobní odběr – bez štítku</span>
 					{:else if data.glsEnabled || data.packetaEnabled}
@@ -535,6 +542,9 @@
 	</form>
 {/if}
 
+{#if labelsOpen}
+	<LabelPrint orderId={order.id} orderNumber={order.orderNumber} onclose={() => (labelsOpen = false)} />
+{/if}
 {#if shipOpen}
 	<OrderShipping orderId={order.id} onclose={() => (shipOpen = false)} onchange={(n) => (shipCount = n)} />
 {/if}

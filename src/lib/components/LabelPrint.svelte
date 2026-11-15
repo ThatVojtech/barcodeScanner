@@ -1,0 +1,125 @@
+<script lang="ts">
+	/**
+	 * Czech labels for a picking order: products of the order that have a label, tick which to print and
+	 * how many (prefilled with the ordered amount – lower it when part is already labelled). Prints on the TJ45.
+	 */
+	import { ok, error } from '$lib/feedback.svelte';
+	import { labelPng, renderLabel, type LabelPara, type LabelSize } from '$lib/labelRender';
+
+	type Item = { productId: number; name: string; qty: number; picked: number; labelId: number; title: string; paras: LabelPara[]; confirmed: boolean };
+	let { orderId, orderNumber, onclose }: { orderId: number; orderNumber: string; onclose: () => void } = $props();
+
+	let items = $state<(Item & { on: boolean; copies: number })[] | null>(null);
+	let size = $state<LabelSize | null>(null);
+	let err = $state('');
+	let msg = $state('');
+	let busy = $state(false);
+	let show = $state<number | null>(null);
+
+	async function load() {
+		try {
+			const r = await (await fetch(`/api/labels/order/${orderId}`)).json();
+			if (!r.ok) {
+				err = r.error;
+				return;
+			}
+			size = r.size;
+			items = (r.items as Item[]).map((i) => ({ ...i, on: true, copies: i.qty }));
+		} catch (e) {
+			err = 'Chyba spojení: ' + (e as Error).message;
+		}
+	}
+	load();
+
+	const chosen = $derived((items ?? []).filter((i) => i.on && i.copies > 0));
+	const total = $derived(chosen.reduce((s, i) => s + i.copies, 0));
+
+	function preview(canvas: HTMLCanvasElement, paras: LabelPara[]) {
+		if (size) renderLabel(canvas, paras, size);
+	}
+
+	async function print() {
+		if (!size || !chosen.length) return;
+		busy = true;
+		msg = '';
+		try {
+			// one picture per label; the same label for several flavours is printed once with the sum of pieces
+			const byLabel = new Map<number, { labelId: number; copies: number; paras: LabelPara[] }>();
+			for (const i of chosen) {
+				const x = byLabel.get(i.labelId);
+				if (x) x.copies += i.copies;
+				else byLabel.set(i.labelId, { labelId: i.labelId, copies: i.copies, paras: i.paras });
+			}
+			const sz = size;
+			const payload = [...byLabel.values()].map((x) => ({ labelId: x.labelId, copies: x.copies, png: labelPng(x.paras, sz).png }));
+			const r = await (
+				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: payload, order: orderNumber }) })
+			).json();
+			if (!r.ok) {
+				msg = r.error;
+				error(r.error);
+				return;
+			}
+			ok();
+			msg = `✔ ${r.copies} ks popisků posláno na tiskárnu TJ45`;
+		} catch (e) {
+			msg = 'Chyba spojení: ' + (e as Error).message;
+			error(msg);
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<div class="fixed inset-0 z-40 flex flex-col gap-2 overflow-auto bg-gray-950 p-2.5">
+	<div class="flex items-center justify-between">
+		<h2 class="text-base font-black">🏷 České popisky</h2>
+		<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={onclose}>✕ Zavřít</button>
+	</div>
+
+	{#if err}
+		<div class="rounded-lg bg-red-900/60 p-2 text-sm font-bold text-red-200">{err}</div>
+	{:else if !items}
+		<div class="p-4 text-center text-sm text-gray-400">Načítám…</div>
+	{:else if !items.length}
+		<div class="rounded-lg bg-gray-900 p-3 text-sm text-gray-300">Žádný produkt v této objednávce nemá český popisek.</div>
+	{:else}
+		<div class="text-[11px] text-gray-400">Zaškrtni, co polepit, a kolik kusů. Když je část už polepená, sniž počet.</div>
+		{#each items as it (it.productId)}
+			<div class="flex flex-col gap-1.5 rounded-lg p-2 {it.on ? 'bg-gray-900 ring-1 ring-amber-500/50' : 'bg-gray-900/50'}">
+				<div class="flex items-start gap-2">
+					<button class="mt-0.5 h-7 w-7 shrink-0 rounded-lg text-lg font-black {it.on ? 'bg-amber-500 text-black' : 'bg-gray-800 text-gray-500'}" onclick={() => (it.on = !it.on)}
+						>{it.on ? '✓' : ''}</button
+					>
+					<button class="min-w-0 flex-1 text-left" onclick={() => (show = show === it.productId ? null : it.productId)}>
+						<div class="text-xs leading-tight font-bold text-white">{it.name}</div>
+						<div class="text-[10px] text-gray-400">
+							popisek: {it.title}{it.confirmed ? '' : ' · ⚠ neověřený pár'} · <span class="underline">{show === it.productId ? 'skrýt' : 'ukázat'}</span>
+						</div>
+					</button>
+				</div>
+				{#if it.on}
+					<div class="flex items-center gap-1.5">
+						<span class="flex-1 text-[11px] text-gray-400">v objednávce {it.qty} ks</span>
+						<button class="h-9 w-10 rounded-lg bg-gray-800 text-lg font-black" onclick={() => (it.copies = Math.max(0, it.copies - 1))}>−</button>
+						<input class="h-9 w-14 rounded-lg bg-black text-center text-lg font-black" inputmode="numeric" bind:value={it.copies} />
+						<button class="h-9 w-10 rounded-lg bg-gray-800 text-lg font-black" onclick={() => (it.copies = Math.min(500, it.copies + 1))}>+</button>
+						{#if it.copies !== it.qty}
+							<button class="h-9 rounded-lg bg-gray-800 px-2 text-[11px] font-bold" onclick={() => (it.copies = it.qty)}>vše</button>
+						{/if}
+					</div>
+				{/if}
+				{#if show === it.productId}
+					<canvas use:preview={it.paras} class="mx-auto w-56 rounded border border-gray-700 bg-white"></canvas>
+				{/if}
+			</div>
+		{/each}
+
+		{#if msg}
+			<div class="rounded-lg p-2 text-sm font-bold {msg.startsWith('✔') ? 'bg-emerald-900/60 text-emerald-200' : 'bg-red-900/60 text-red-200'}">{msg}</div>
+		{/if}
+		<button class="btn mt-auto bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total} onclick={print}>
+			{busy ? 'Posílám na tiskárnu…' : total ? `🖨 Tisknout ${total} ks popisků` : 'Nic není vybráno'}
+		</button>
+	{/if}
+</div>

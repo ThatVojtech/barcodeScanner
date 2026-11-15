@@ -143,6 +143,27 @@ const initPromise = pglite
 			operator_code varchar(16),
 			created_at timestamp NOT NULL DEFAULT now()
 		);
+		CREATE TABLE IF NOT EXISTS labels (
+			id serial PRIMARY KEY,
+			source text NOT NULL UNIQUE,
+			folder text NOT NULL DEFAULT '',
+			lang varchar(4) NOT NULL DEFAULT 'cz',
+			preferred boolean NOT NULL DEFAULT false,
+			dup boolean NOT NULL DEFAULT false,
+			hidden boolean NOT NULL DEFAULT false,
+			edited boolean NOT NULL DEFAULT false,
+			title text NOT NULL,
+			paras jsonb NOT NULL,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS label_links (
+			product_id integer PRIMARY KEY,
+			label_id integer NOT NULL,
+			status varchar(12) NOT NULL DEFAULT 'suggested',
+			score real NOT NULL DEFAULT 0,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS label_links_label_idx ON label_links (label_id);
 		CREATE TABLE IF NOT EXISTS print_jobs (
 			id serial PRIMARY KEY,
 			title text NOT NULL,

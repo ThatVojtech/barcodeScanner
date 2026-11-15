@@ -236,6 +236,37 @@ export const shipments = pgTable('shipments', {
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
+/** Czech product labels (popisky) imported from the Word files – text only, drawn by the browser */
+export const labels = pgTable('labels', {
+	id: serial('id').primaryKey(),
+	/** path inside LABELS_DIR, e.g. "BARCODE/FITBOOM/FitBoom Arginine - 100 tablet.docx" */
+	source: text('source').notNull().unique(),
+	folder: text('folder').notNull().default(''),
+	/** cz / sk – only cz labels are paired */
+	lang: varchar('lang', { length: 4 }).notNull().default('cz'),
+	/** from the BARCODE folder (preferred version) */
+	preferred: boolean('preferred').notNull().default(false),
+	/** the same label exists in a preferred / newer file */
+	dup: boolean('dup').notNull().default(false),
+	hidden: boolean('hidden').notNull().default(false),
+	/** text changed in the admin – a new import does not overwrite it */
+	edited: boolean('edited').notNull().default(false),
+	title: text('title').notNull(),
+	/** paragraphs: [[{ t: 'Složení: ', b: true }, { t: '…', b: false }], …] */
+	paras: jsonb('paras').$type<{ t: string; b: boolean }[][]>().notNull(),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
+/** Which label goes on which product (one per product); suggested by the pairing, confirmed in the admin */
+export const labelLinks = pgTable('label_links', {
+	productId: integer('product_id').primaryKey(),
+	labelId: integer('label_id').notNull(),
+	/** suggested / confirmed */
+	status: varchar('status', { length: 12 }).notNull().default('suggested'),
+	score: real('score').notNull().default(0),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
+
 /** Labels waiting for the print agent on the warehouse PC (Zebra GK420d) */
 export const printJobs = pgTable('print_jobs', {
 	id: serial('id').primaryKey(),

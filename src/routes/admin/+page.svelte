@@ -212,10 +212,16 @@
 	</section>
 
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
-		<h2 class="text-lg font-black">Tiskárna štítků (Zebra)</h2>
+		<h2 class="text-lg font-black">Tiskárny štítků (Zebra + TJ45)</h2>
+		<a href="/admin/popisky" class="self-start rounded-lg bg-amber-600 px-3 py-2 text-sm font-black text-black">🏷 České popisky produktů</a>
 		{#if data.printing.agent && data.printing.agent.ago < 30}
 			<p class="text-xs font-bold text-emerald-300">
-				✔ Tiskový pomocník běží na PC {data.printing.agent.host ?? ''} · tiskárna: {data.printing.agent.printer || '⚠ nenalezena'}
+				✔ Tiskový pomocník běží na PC {data.printing.agent.host ?? ''} · Zebra: {data.printing.agent.printer || '⚠ nenalezena'}
+				· popisky (TJ45): {data.printing.agent.png
+					? data.printing.agent.labelPrinter
+						? `${data.printing.agent.labelPrinter} (${data.printing.agent.labelDpi ?? '?'} dpi)`
+						: '⚠ tiskárna nenalezena'
+					: '⚠ starý pomocník – stáhni a nainstaluj znovu (1. a 2. níže)'}
 			</p>
 		{:else}
 			<p class="text-xs font-bold text-amber-300">
