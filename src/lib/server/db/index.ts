@@ -278,6 +278,9 @@ const initPromise = pglite
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS currency varchar(3);
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS country varchar(2);
 		ALTER TABLE orders ADD COLUMN IF NOT EXISTS vydejka_currency varchar(3);
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS printed_at timestamp;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS print_count integer NOT NULL DEFAULT 0;
+		ALTER TABLE orders ADD COLUMN IF NOT EXISTS print_skip boolean NOT NULL DEFAULT false;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS vydejka_id integer;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS invoice_id integer;
 		ALTER TABLE pos_queue ADD COLUMN IF NOT EXISTS invoice_number varchar(64);

@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	let { data, children } = $props();
 
-	const bare = $derived(page.url.pathname === '/admin/login' || page.url.pathname.startsWith('/admin/pozice-qr'));
+	const bare = $derived(page.url.pathname === '/admin/login' || page.url.pathname.startsWith('/admin/pozice-qr') || page.url.pathname.startsWith('/admin/tisk-objednavek/print'));
 	type Item = { href: string; icon: string; label: string; badge?: () => string | null; tone?: () => string };
 	const groups: { title: string; items: Item[] }[] = [
 		{ title: '', items: [{ href: '/admin', icon: '🏠', label: 'Přehled' }] },
@@ -19,6 +19,7 @@
 			title: 'Sklad',
 			items: [
 				{ href: '/admin/popisky', icon: '🏷', label: 'České popisky', badge: () => (data.nav?.labelsToReview ? String(data.nav.labelsToReview) : null), tone: () => 'bg-amber-600 text-black' },
+				{ href: '/admin/tisk-objednavek', icon: '📄', label: 'Tisk objednávek', badge: () => (data.nav?.ordersToPrint ? String(data.nav.ordersToPrint) : null), tone: () => 'bg-sky-600' },
 				{ href: '/admin/tisk', icon: '🖨', label: 'Tiskárny', badge: () => (data.nav && !data.nav.printerOk ? '!' : null), tone: () => 'bg-red-600' },
 				{ href: '/admin/sklad', icon: '📍', label: 'Sklad a ceny' },
 				{ href: '/zasilky', icon: '📞', label: 'Kde je zásilka?' }
@@ -33,7 +34,7 @@
 			]
 		}
 	];
-	const active = (href: string) => (href === '/admin' ? page.url.pathname === '/admin' : page.url.pathname.startsWith(href));
+	const active = (href: string) => (href === '/admin' ? page.url.pathname === '/admin' : page.url.pathname === href || page.url.pathname.startsWith(href + '/'));
 </script>
 
 {#if bare}

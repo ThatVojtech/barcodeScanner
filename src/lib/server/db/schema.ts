@@ -100,6 +100,10 @@ export const orders = pgTable('orders', {
 	country: varchar('country', { length: 2 }),
 	/** currency chosen for the výdejka when finishing (null = the suggestion) */
 	vydejkaCurrency: varchar('vydejka_currency', { length: 3 }),
+	/** order sheet printed on the office printer (A4): last time, how many times; skip = "netisknout" */
+	printedAt: timestamp('printed_at'),
+	printCount: integer('print_count').notNull().default(0),
+	printSkip: boolean('print_skip').notNull().default(false),
 	/** when the výdejka was made (list of výdejky to invoice) */
 	syncedAt: timestamp('synced_at'),
 	invoiceId: integer('invoice_id'),

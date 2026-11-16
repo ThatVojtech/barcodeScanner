@@ -783,7 +783,7 @@ const isNoAnswer = (e: unknown) => {
 	return !/^Pohoda:|^mServer HTTP|odmítla/.test(m);
 };
 
-async function fetchPohodaOrderRaw(pohodaOrderId: number) {
+export async function fetchPohodaOrderRaw(pohodaOrderId: number) {
 	const { raw } = await pohodaRequest(
 		envelope(
 			`getord-${pohodaOrderId}`,
