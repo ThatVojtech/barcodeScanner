@@ -872,6 +872,55 @@ function linkedVydejky(orderInner: string) {
 	return out;
 }
 
+/** Documents linked to the order other than výdejky (invoice, cash sale…) – they may have issued the stock */
+function linkedOthers(orderInner: string) {
+	const names: Record<string, string> = { issuedInvoice: 'faktura', cashSale: 'prodejka', vydejka: 'výdejka', issuedCorrectiveTax: 'opravný doklad' };
+	const block = orderInner.match(/<ord:linkedDocuments>([\s\S]*?)<\/ord:linkedDocuments>/)?.[1] ?? '';
+	const out: string[] = [];
+	for (const m of block.matchAll(/<typ:link>([\s\S]*?)<\/typ:link>/g)) {
+		const agenda = m[1].match(/<typ:sourceAgenda>([^<]+)<\/typ:sourceAgenda>/)?.[1] ?? '';
+		if (!agenda || agenda === 'issueSlip') continue;
+		const number = m[1].match(/<typ:number>([^<]+)<\/typ:number>/)?.[1] ?? '';
+		out.push(`${names[agenda] ?? agenda}${number ? ` ${number}` : ''}`);
+	}
+	return out;
+}
+
+/**
+ * Výdejky since the order date that belong to the order but aren't linked to it: ours (marker in the
+ * note) or any whose "číslo objednávky" / text is this order's number. Read only.
+ */
+async function findLooseVydejky(orderInner: string, orderNumber: string, ids: string) {
+	const numberOrder = orderInner.match(/<ord:numberOrder>([^<]*)<\/ord:numberOrder>/)?.[1]?.trim() || orderNumber;
+	const orderDate = orderInner.match(/<ord:date>([^<]+)<\/ord:date>/)?.[1] ?? '';
+	const floor = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+	const from = orderDate && orderDate > floor ? orderDate : floor;
+	const linked = new Set(linkedVydejky(orderInner).map((v) => v.id));
+	const { raw } = await pohodaRequest(
+		envelope(
+			`loosevyd-${ids}`,
+			`<lst:listVydejkaRequest version="2.0" vydejkaVersion="2.0"><lst:requestVydejka><ftr:filter><ftr:dateFrom>${from}</ftr:dateFrom></ftr:filter></lst:requestVydejka></lst:listVydejkaRequest>`
+		)
+	);
+	let ours: { id: number; number: string } | null = null;
+	const other: { id: number; number: string }[] = [];
+	const nums = new Set([numberOrder, orderNumber].filter(Boolean));
+	for (const m of raw.matchAll(/<lst:vydejka version="2\.0">([\s\S]*?)<\/lst:vydejka>/g)) {
+		const head = m[1].match(/<vyd:vydejkaHeader>([\s\S]*?)<\/vyd:vydejkaHeader>/)?.[1] ?? '';
+		const id = Number(head.match(/<vyd:id>(\d+)<\/vyd:id>/)?.[1]);
+		if (!id || linked.has(id)) continue;
+		const v = { id, number: head.match(/<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '' };
+		if (head.includes(marker(ids))) {
+			ours = v;
+			continue;
+		}
+		const no = head.match(/<vyd:numberOrder>([^<]*)<\/vyd:numberOrder>/)?.[1]?.trim() ?? '';
+		const text = head.match(/<vyd:text>([^<]*)<\/vyd:text>/)?.[1] ?? '';
+		if ((no && nums.has(no)) || [...nums].some((n) => n.length >= 5 && new RegExp(`(^|\\D)${n}(\\D|$)`).test(text))) other.push(v);
+	}
+	return { ours, other };
+}
+
 /** A výdejka linked to the order that this app made (its intNote has the marker) */
 async function findOurVydejka(orderInner: string, ids: string) {
 	for (const v of linkedVydejky(orderInner)) {
@@ -1145,6 +1194,20 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 	if (manual.length) return closeDoneInPohoda(order.orderNumber, orderId, lines, manual);
 	if (/<ord:isExecuted>true<\/ord:isExecuted>/.test(inner))
 		throw new Error(`Objednávka ${order.orderNumber} je v Pohodě vyřízená, ale bez výdejky – zkontroluj ji v Pohodě.`);
+	// 3) Another document took the goods from the order (e.g. an invoice made straight from it issues stock itself)
+	const others = linkedOthers(inner);
+	if (others.length)
+		throw new Error(`K objednávce ${order.orderNumber} už je v Pohodě ${others.join(', ')} – výdejku nedělám, aby se zboží nevydalo dvakrát. Zkontroluj to v Pohodě.`);
+	// 4) A výdejka for this order that is NOT linked to it (typed in by hand, or ours whose link got lost)
+	const loose = await findLooseVydejky(inner, order.orderNumber, extId);
+	if (loose.ours) {
+		await markDone(`Výdejka ${loose.ours.number || loose.ours.id} (už existovala)`, { id: String(loose.ours.id), number: loose.ours.number });
+		return { producedId: String(loose.ours.id), producedNumber: loose.ours.number, warnings: [] as string[] };
+	}
+	if (loose.other.length)
+		throw new Error(
+			`V Pohodě už je výdejka ${loose.other.map((v) => v.number || v.id).join(', ')} s číslem objednávky ${order.orderNumber}, jen není s objednávkou propojená – výdejku nedělám. Zkontroluj ji v Pohodě; když je správná, dej v Synchronizaci „Vyřízeno ručně“.`
+		);
 	const pohodaItems = new Map<number, string>();
 	for (const m of inner.matchAll(/<ord:orderItem>([\s\S]*?)<\/ord:orderItem>/g)) {
 		const id = m[1].match(/<ord:id>(\d+)<\/ord:id>/)?.[1];
