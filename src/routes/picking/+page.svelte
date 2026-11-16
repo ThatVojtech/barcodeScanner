@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { deliveryOf } from '$lib/orderExtras';
+	import { payState } from '$lib/payState';
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
 	let contactOrderId = $state<number | null>(null);
 	import { goto, invalidateAll } from '$app/navigation';
@@ -19,18 +20,16 @@
 		return 0;
 	}
 
-	const b2bOrders = $derived(data.orders.filter((o) => Boolean(o.customerIco) || o.isB2b));
-	const b2cOrders = $derived(data.orders.filter((o) => !o.customerIco && !o.isB2b));
+	// B2B = fitprosport (6-digit numbers), B2C = fit-house (8 digits) – set by the server when pulling orders
+	const b2bOrders = $derived(data.orders.filter((o) => o.isB2b));
+	const b2cOrders = $derived(data.orders.filter((o) => !o.isB2b));
 
 	const visibleOrders = $derived.by(() => {
 		const base = tab === 'b2b' ? b2bOrders : b2cOrders;
 		const q = search.trim().toLowerCase();
 		return base
 			.filter((o) => {
-				if (onlyPaidOrCod) {
-					const isCod = /dob[ií]rk/i.test(o.paymentType || '');
-					if (o.isPaid === false && !isCod) return false;
-				}
+				if (onlyPaidOrCod && !payState(o).ready) return false;
 				if (!q) return true;
 				return (
 					o.orderNumber.toLowerCase().includes(q) ||
@@ -94,6 +93,9 @@
 					{:else}⚠ {syncTime} Pohoda neodpověděla – zkus ⟳{/if}
 				</div>
 			</div>
+			<a href="/tisk-objednavek" class="rounded-lg px-3 py-2 text-sm font-bold {data.toPrint ? 'bg-emerald-700' : 'bg-gray-800'}"
+				>🖨{data.toPrint ? ` ${data.toPrint}` : ''}</a
+			>
 			<button class="rounded-lg bg-purple-700 px-3 py-2 text-sm font-bold" disabled={syncing} onclick={sync}>
 				{syncing ? '…' : '⟳ Pohoda'}
 			</button>
@@ -108,7 +110,7 @@
 					: 'bg-gray-900 text-gray-400'}"
 				onclick={() => (tab = 'b2b')}
 			>
-				<span>🏢 Velkoobchod (IČO)</span>
+				<span>🏢 B2B fitprosport</span>
 				<span class="rounded bg-black/40 px-1.5 py-0.5 text-[10px]">{b2bOrders.length}</span>
 			</button>
 			<button
@@ -118,7 +120,7 @@
 					: 'bg-gray-900 text-gray-400'}"
 				onclick={() => (tab = 'b2c')}
 			>
-				<span>🛒 Maloobchod</span>
+				<span>🛒 B2C fit-house</span>
 				<span class="rounded bg-black/40 px-1.5 py-0.5 text-[10px]">{b2cOrders.length}</span>
 			</button>
 		</div>
@@ -150,14 +152,17 @@
 			{@const pick = activeItems.reduce((s, x) => s + x.pickedQty, 0)}
 			{@const isPicked = o.status === 'PICKED'}
 			{@const isInProgress = o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se'}
+			{@const pay = payState(o)}
 			<div class="flex items-stretch gap-1.5">
 			<a
 				href="/picking/{o.id}"
-				class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-2.5 py-2 {isPicked
-					? 'border-emerald-500/60 bg-emerald-950/30'
-					: isInProgress
-						? 'border-amber-500/50 bg-gray-900'
-						: 'border-gray-800 bg-gray-900'}"
+				class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-l-8 px-2.5 py-2 {pay.kind === 'unpaid'
+					? 'border-red-600 bg-red-950/40'
+					: isPicked
+						? 'border-emerald-500/60 bg-emerald-950/30'
+						: isInProgress
+							? 'border-amber-500/50 bg-gray-900'
+							: 'border-gray-800 bg-gray-900'} {pay.ready ? 'border-l-emerald-500' : pay.kind === 'unpaid' ? 'border-l-red-600' : 'border-l-amber-500'}"
 			>
 				<div class="min-w-0 flex-1">
 					<div class="flex items-center gap-1.5">
@@ -193,16 +198,7 @@
 							</span>
 						{/if}
 
-						{#if o.isPaid === true}
-							<span class="rounded bg-emerald-900/60 px-1.5 py-0.5 font-bold text-emerald-300">
-								platba=ANO
-							</span>
-						{:else if o.isPaid === false}
-							<span class="rounded bg-gray-800 px-1.5 py-0.5 text-gray-400">
-								platba=NE
-							</span>
-						{/if}
-
+						<span class="rounded px-1.5 py-0.5 text-[11px] font-black {pay.tone}">{pay.icon} {pay.label}</span>
 						{#if o.paymentType}
 							<span class="text-gray-500">· {o.paymentType}</span>
 						{/if}

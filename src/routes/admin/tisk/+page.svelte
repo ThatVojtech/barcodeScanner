@@ -1,7 +1,35 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { renderOrderPages } from '$lib/orderSheetRender';
 	let { data, form } = $props();
 	const msg = $derived(form as { error?: string; success?: string } | null);
+	let testMsg = $state('');
+	async function testOrder() {
+		testMsg = '⏳';
+		const pages = renderOrderPages(
+			{
+				id: 0,
+				number: 'TEST123',
+				date: new Date().toISOString().slice(0, 10),
+				isB2b: false,
+				currency: 'CZK',
+				customer: { company: '', name: 'Testovací zákazník', street: 'Ukázková 1', city: 'Český Těšín', zip: '73701', country: 'Česká republika', ico: '', dic: '', email: 'test@example.cz', phone: '+420 000 000 000' },
+				delivery: null,
+				payment: 'Převodem',
+				note: 'Když tohle vidíš celé na jedné A4, tisk objednávek funguje.',
+				lines: [
+					{ text: 'Testovací produkt – Příchuť: Čokoláda', note: '', code: 'TEST1', qty: 1, unit: 'ks', unitPrice: 100, discount: 0, unitAfter: 100, base: 100, vatRate: 12, vat: 12, total: 112, isStock: true }
+				],
+				base: 100,
+				vat: 12,
+				round: 0,
+				toPay: 112
+			},
+			['Fit pro sport s.r.o.', 'Test tisku objednávek']
+		);
+		const r = await (await fetch('/admin/tisk-objednavek/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ test: true, pages }) })).json();
+		testMsg = r.ok ? '✔ Odesláno – mělo by vyjet z tiskárny objednávek' : `⚠ ${r.error}`;
+	}
 </script>
 
 <svelte:head><title>Tiskárny – WMS Admin</title></svelte:head>
@@ -64,5 +92,28 @@
 				</table>
 			</div>
 		{/if}
+	</section>
+
+	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
+		<h2 class="text-lg font-black">Tiskárna objednávek (A4 – Brother)</h2>
+		{#if data.printing.ordersAgent && data.printing.ordersAgent.ago < 60}
+			<p class="text-xs font-bold text-emerald-300">
+				✔ Pomocník běží na PC {data.printing.ordersAgent.host ?? ''} · tiskárna: {data.printing.ordersAgent.printer || '⚠ Brother nenalezen'}
+			</p>
+		{:else}
+			<p class="text-xs font-bold text-amber-300">
+				⚠ Pomocník pro objednávky se {data.printing.ordersAgent ? `neozval ${Math.round(data.printing.ordersAgent.ago / 60)} min` : 'zatím neozval'}
+			</p>
+		{/if}
+		<p class="text-xs text-gray-400">
+			Instalace na PC s tiskárnou Brother: na tom PC otevři tuhle stránku, stáhni oba soubory do stejné složky a spusť
+			<span class="font-mono">install-wms-objednavky.cmd</span>. Pak tisknou objednávky čtečky (Vychystávání → 🖨) i admin bez okna tisku.
+		</p>
+		<div class="flex flex-wrap items-center gap-2">
+			<a class="btn bg-gray-700 px-3 py-1.5 text-xs" href="/admin/print-agent/wms-objednavky.ps1" download>1. Stáhnout wms-objednavky.ps1</a>
+			<a class="btn bg-gray-700 px-3 py-1.5 text-xs" href="/admin/print-agent/install-wms-objednavky.cmd" download>2. Stáhnout install-wms-objednavky.cmd</a>
+			<button class="btn bg-indigo-600 px-3 py-1.5 text-xs" onclick={testOrder}>Testovací objednávka</button>
+			{#if testMsg}<span class="text-xs">{testMsg}</span>{/if}
+		</div>
 	</section>
 </div>

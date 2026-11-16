@@ -5,6 +5,7 @@
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
 	import OrderShipping from '$lib/components/OrderShipping.svelte';
 	import { carrierOf } from '$lib/carrier';
+	import { payState } from '$lib/payState';
 	import LabelPrint from '$lib/components/LabelPrint.svelte';
 	import DeliveryDetail from '$lib/components/DeliveryDetail.svelte';
 	import { goto } from '$app/navigation';
@@ -50,6 +51,7 @@
 	let printOpen = $state(false);
 	let trackOpen = $state(false);
 	const carrier = $derived(carrierOf((order.extraLines ?? []).map((l) => l.text)));
+	const pay = $derived(payState(order));
 	let shipCount = $state(data.shipmentCount);
 
 	// Positions: shown on each line; a product without one asks "Kde je zboží?" right after its scan
@@ -283,15 +285,7 @@
 						IČO {order.customerIco}
 					</span>
 				{/if}
-				{#if order.isPaid === true}
-					<span class="rounded bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-						platba=ANO
-					</span>
-				{:else if order.isPaid === false}
-					<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-400">
-						platba=NE
-					</span>
-				{/if}
+				<span class="rounded px-1.5 py-0.5 text-[10px] font-black {pay.tone}">{pay.icon} {pay.label}</span>
 			</div>
 			<div class="truncate text-xs text-gray-300">👤 {order.customerName}</div>
 			{#if order.extraLines?.length}
@@ -308,6 +302,12 @@
 		</div>
 	</div>
 
+	{#if pay.kind === 'unpaid' || pay.kind === 'unknown'}
+		<div class="rounded-xl px-3 py-2.5 text-center {pay.kind === 'unpaid' ? 'bg-red-600 text-white' : 'bg-amber-600 text-black'}">
+			<div class="text-lg font-black">{pay.icon} {pay.kind === 'unpaid' ? 'NEZAPLACENO – zatím nebalit' : 'Platba neověřená'}</div>
+			<div class="text-xs font-bold opacity-90">{order.paymentType ?? ''}{pay.kind === 'unpaid' ? ' · až přijde platba, do 5 min se to v seznamu objednávek změní na zelené' : ' · zkontroluj v Shoptetu'}</div>
+		</div>
+	{/if}
 	<!-- big buttons: each opens its own choices -->
 	<div class="grid gap-1.5 {data.cardEnabled ? 'grid-cols-4' : 'grid-cols-3'}">
 		<button class="flex flex-col items-center justify-center rounded-xl bg-violet-700 px-1 py-2 active:scale-95" onclick={() => (printOpen = true)}>

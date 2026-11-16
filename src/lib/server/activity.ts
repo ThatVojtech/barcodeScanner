@@ -29,6 +29,7 @@ export const ACTION_LABELS: Record<string, string> = {
 	ean_delete: 'EAN smazán',
 	pohoda_push: 'Odeslání fronty do Pohody',
 	pohoda_sync_orders: 'Stažení objednávek',
+	orders_print_skip: 'Tisk objednávek – netisknout',
 	pohoda_sync_stock: 'Stažení skladu',
 	catalog_sync: 'Stažení ceníku (e-shop + B2B)',
 	price_update: 'Prodejní cena přepsána v Pohodě',

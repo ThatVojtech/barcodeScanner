@@ -6,6 +6,7 @@ import { activityLog, devices, operators } from './db/schema';
 import { ACTION_LABELS, logFilter, pragueTime } from './activity';
 import { backupDir, listBackups } from './backup';
 import { latestJobs, printAgentSeen } from './printing';
+import { ordersAgentInfo } from './orderPrint';
 import { contactCount } from './contacts';
 import { comgateEnabled, latestCardPayments } from './comgate';
 
@@ -44,7 +45,7 @@ export function agentInfo() {
 }
 
 export async function printingInfo() {
-	return { agent: agentInfo(), jobs: (await latestJobs(15)).map((j) => ({ ...j, time: pragueTime(j.createdAt) })) };
+	return { agent: agentInfo(), ordersAgent: ordersAgentInfo(), jobs: (await latestJobs(15)).map((j) => ({ ...j, time: pragueTime(j.createdAt) })) };
 }
 
 export async function backupsInfo(limit = 10) {

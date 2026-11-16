@@ -6,7 +6,19 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { sendOrdersToPrinter } from '$lib/orderPrintClient';
+	import { payState } from '$lib/payState';
 	let { data, form } = $props();
+	let sending = $state<{ done: number; total: number } | null>(null);
+	let sendResult = $state<{ sent: number; failed: string[] } | null>(null);
+	async function sendToPrinter() {
+		if (!ids.length || sending) return;
+		sendResult = null;
+		sending = { done: 0, total: ids.length };
+		sendResult = await sendOrdersToPrinter(ids, '/admin/tisk-objednavek/send', (done, total) => (sending = { done, total }));
+		sending = null;
+		await invalidateAll();
+	}
 
 	type Row = (typeof data.list)[number];
 	let side = $state<'b2c' | 'b2b'>('b2c');
@@ -67,6 +79,12 @@
 	</div>
 	{#if form?.msg}<div class="rounded-lg bg-emerald-900/60 px-3 py-2 text-sm font-bold text-emerald-200">{form.msg}</div>{/if}
 
+	{#if sendResult}
+		<div class="rounded-lg px-3 py-2 text-sm font-bold {sendResult.failed.length ? 'bg-red-900/60 text-red-200' : 'bg-emerald-900/60 text-emerald-200'}">
+			✔ Odesláno na tiskárnu objednávek: {sendResult.sent} – vytištěné se označí samy, jakmile vyjedou
+			{#each sendResult.failed as f (f)}<div class="text-xs font-normal">⚠ {f}</div>{/each}
+		</div>
+	{/if}
 	{#if headOpen}
 		<form method="POST" action="?/supplier" use:enhance class="flex flex-col gap-2 rounded-xl bg-gray-900 p-3">
 			<div class="text-sm font-bold">Hlavička „Dodavatel“ na objednávce (první řádek tučně, první čtyři řádky = adresa)</div>
@@ -83,7 +101,7 @@
 	{/if}
 
 	<div class="grid grid-cols-2 gap-2">
-		{#each [['b2c', 'B2C – maloobchod'], ['b2b', 'B2B – velkoobchod']] as [k, label] (k)}
+		{#each [['b2c', 'B2C – fit-house'], ['b2b', 'B2B – fitprosport']] as [k, label] (k)}
 			<button
 				class="rounded-xl py-3 text-base font-black {side === k ? 'bg-blue-600 text-white' : 'bg-gray-900 text-gray-400'}"
 				onclick={() => (side = k as 'b2c' | 'b2b')}
@@ -114,6 +132,7 @@
 						<span class="font-mono font-black">{r.orderNumber}</span>
 						<span class="truncate font-bold text-white">{r.customerName}</span>
 						{#if r.currency && r.currency !== 'CZK'}<span class="rounded bg-sky-800 px-1.5 text-[10px] font-bold">{r.currency}</span>{/if}
+						<span class="rounded px-1.5 text-[10px] font-black {payState(r).tone}">{payState(r).icon} {payState(r).label}</span>
 					</div>
 					<div class="flex flex-wrap gap-2 text-xs text-gray-400">
 						<span>{day(r.orderDate)}</span>
@@ -139,11 +158,17 @@
 	</div>
 
 	<div class="sticky bottom-0 flex gap-2 bg-gray-950/95 py-2">
+		<button
+			class="flex-1 rounded-xl py-3.5 text-lg font-black {ids.length && !sending ? 'bg-emerald-600' : 'bg-gray-800 text-gray-500'}"
+			disabled={!ids.length || !!sending}
+			title="Pošle objednávky na tiskárnu objednávek (PC s Brotherem) – bez okna tisku"
+			onclick={sendToPrinter}>{sending ? `⏳ Posílám ${sending.done}/${sending.total}…` : `🖨 Na tiskárnu objednávek (${ids.length})`}</button
+		>
 		<a
 			href={ids.length ? `/admin/tisk-objednavek/print?ids=${ids.join(',')}` : undefined}
 			target="_blank"
-			class="flex-1 rounded-xl py-3.5 text-center text-lg font-black {ids.length ? 'bg-emerald-600' : 'pointer-events-none bg-gray-800 text-gray-500'}"
-			>🖨 Vytisknout vybrané ({ids.length})</a
+			class="rounded-xl px-4 py-3.5 text-center text-sm font-bold {ids.length ? 'bg-gray-700' : 'pointer-events-none bg-gray-800 text-gray-500'}"
+			>🖥 Tisk z tohoto PC</a
 		>
 		{#if ids.length && view !== 'skipped'}
 			<form method="POST" action="?/skip" use:enhance>

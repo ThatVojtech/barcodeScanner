@@ -12,6 +12,7 @@ import { signature } from './auth';
 import { isOrderSending, isPrijemkaSending, whileSending } from './sending';
 import { cnbRates } from './cnb';
 import { suggestCurrency, type DocCurrency } from '$lib/orderCurrency';
+import { shopOf } from '$lib/shop';
 import { eanProblem } from '$lib/ean';
 import { cardPaymentForOrder, paidCardPaymentForSale } from './comgate';
 import { upsertContacts } from './contacts';
@@ -668,13 +669,25 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		}
 		const existing = await db.query.orders.findFirst({ where: eq(orders.pohodaOrderId, pohodaOrderId) });
 		if (existing && existing.status !== 'PENDING') {
+			// being picked: lines stay as they are, but payment / Shoptet state follow Pohoda
+			// (a bank transfer that arrives later turns platba=NE into ANO)
+			const paymentNow = str(h.paymentType?.ids ?? h.paymentType?.paymentType) || null;
+			const shopNow = shopOf(number);
+			const b2bNow = shopNow ? shopNow === 'fitprosport' : existing.isB2b;
+			if (existing.isPaid !== isPaid || existing.shoptetStatus !== shoptetStatus || (existing.intNote ?? '') !== intNote || existing.paymentType !== paymentNow || existing.isB2b !== b2bNow)
+				await db
+					.update(orders)
+					.set({ isPaid, shoptetStatus, intNote: intNote || null, paymentType: paymentNow, isB2b: b2bNow })
+					.where(eq(orders.id, existing.id));
 			stats.skippedLocked++;
 			continue;
 		}
 		const addr = h.partnerIdentity?.address ?? {};
 		const customerName = [str(addr.company), str(addr.name)].filter(Boolean).join(' – ') || 'Zákazník';
 		const customerIco = str(addr.ico) || null;
-		const isB2b = Boolean(customerIco) || /B2B/i.test(intNote) || /B2B/i.test(str(h.text));
+		// the e-shop decides (fitprosport = B2B, fit-house = retail even for a company); other numbers: by IČO / note
+		const shop = shopOf(number);
+		const isB2b = shop ? shop === 'fitprosport' : Boolean(customerIco) || /B2B/i.test(intNote) || /B2B/i.test(str(h.text));
 		const paymentType = str(h.paymentType?.ids ?? h.paymentType?.paymentType) || null;
 		const currency = str(o.orderSummary?.foreignCurrency?.currency?.ids).toUpperCase() || null;
 		const country = (str(h.partnerIdentity?.shipToAddress?.country?.ids) || str(addr.country?.ids)).toUpperCase().slice(0, 2) || null;
@@ -1590,7 +1603,8 @@ export async function suggestInvoiceSeries(src: InvoiceSource): Promise<{ series
 	const dic = addr.match(/<typ:dic>([^<]*)<\/typ:dic>/)?.[1]?.trim() ?? '';
 	const ico = addr.match(/<typ:ico>([^<]*)<\/typ:ico>/)?.[1]?.trim() ?? '';
 	if (country !== 'CZ') return dic ? { series: '267', reason: `${country}, DIČ ${dic}` } : { series: '268', reason: `${country}, bez DIČ` };
-	if (dic || ico || o.isB2b) return { series: '269', reason: ['firma', ico && `IČO ${ico}`, dic && `DIČ ${dic}`].filter(Boolean).join(', ') };
+	// a company by its data – not by the e-shop (isB2b now means fitprosport, which also has people without IČO)
+	if (dic || ico || o.customerIco || /B2B/i.test(o.intNote ?? '')) return { series: '269', reason: ['firma', ico && `IČO ${ico}`, dic && `DIČ ${dic}`].filter(Boolean).join(', ') };
 	return { series: '266', reason: 'zákazník bez IČO' };
 }
 
