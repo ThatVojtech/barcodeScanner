@@ -130,18 +130,19 @@ export const SUPPLIER_DEFAULT = [
 	'',
 	'Telefon: +420 737 517 112',
 	'E-mail: info@fit-house.cz',
-	'https://www.fit-house.cz'
+	'https://fit-house.cz/'
 ].join('\n');
+/** fitprosport (B2B): the same company, only its web */
+export const SUPPLIER_DEFAULT_B2B = SUPPLIER_DEFAULT.replace('https://fit-house.cz/', 'https://fitprosport.cz/');
 
 const supplierKey = (b2b: boolean) => (b2b ? 'order_print_supplier_b2b' : 'order_print_supplier');
 export async function supplierText(b2b = false): Promise<string> {
 	const [r] = await db.select().from(appMeta).where(eq(appMeta.key, supplierKey(b2b))).limit(1);
 	if (r?.value) return r.value;
-	// B2B without its own header uses the B2C one
-	return b2b ? supplierText(false) : SUPPLIER_DEFAULT;
+	return b2b ? SUPPLIER_DEFAULT_B2B : SUPPLIER_DEFAULT;
 }
 export async function setSupplierText(text: string, b2b = false) {
-	const value = text.replace(/\r/g, '').trim().slice(0, 2000) || SUPPLIER_DEFAULT;
+	const value = text.replace(/\r/g, '').trim().slice(0, 2000) || (b2b ? SUPPLIER_DEFAULT_B2B : SUPPLIER_DEFAULT);
 	await db.insert(appMeta).values({ key: supplierKey(b2b), value }).onConflictDoUpdate({ target: appMeta.key, set: { value } });
 }
 
