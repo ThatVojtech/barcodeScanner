@@ -108,6 +108,7 @@
 	let cashGiven = $state<number | null>(null);
 	let submittingOrder = $state(false);
 	let lastOrderInfo = $state('');
+	let clearArmed = $state(false);
 
 	// Parked carts + persistence: the cart survives navigation, app restarts and screen-off
 	type ParkedCart = { id: number; items: CartItem[]; tier: TierKey; savedAt: number; customer?: Customer | null };
@@ -717,7 +718,13 @@
 			return;
 		}
 		const action = matchPosAction(k);
-		if (!action) return;
+		if (!action) {
+			if (k === '0') {
+				buzz();
+				lastOrderInfo = '0 = zpět jen s prázdným košíkem – nejdřív prodej, odlož (⏸) nebo vyčisti (✕)';
+			}
+			return;
+		}
 
 		switch (action) {
 			case 'tier_moc':
@@ -774,7 +781,7 @@
 			{#if cart.length > 0}
 				<button
 					type="button"
-					class="shrink-0 rounded-lg bg-amber-600 px-2 py-0.5 text-[11px] font-black text-black"
+					class="shrink-0 rounded-lg bg-amber-600 px-3 py-2 text-xs font-black text-black"
 					title="Odložit košík a začít nový"
 					onclick={parkCart}
 				>
@@ -784,7 +791,7 @@
 			{#each parked as p, i (p.id)}
 				<button
 					type="button"
-					class="shrink-0 rounded-lg bg-gray-800 px-2 py-0.5 text-[11px] font-bold text-gray-200"
+					class="shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-bold text-gray-200"
 					title="Otevřít odložený košík"
 					onclick={() => openParked(p.id)}
 				>
@@ -796,7 +803,7 @@
 
 	<!-- Clean single-row top bar -->
 	<div class="relative z-20 flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 px-2 py-1.5">
-		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+		<a href="/" class="rounded-lg bg-gray-800 px-3.5 py-2 text-lg font-black">←</a>
 
 		<form
 			class="flex flex-1 gap-1"
@@ -829,11 +836,23 @@
 		{#if cart.length > 0}
 			<button
 				type="button"
-				class="rounded-lg bg-red-950 px-2 py-1 text-xs font-bold text-red-300"
+				class="rounded-lg px-3 py-2 text-sm font-bold {clearArmed ? 'bg-red-600 text-white' : 'bg-red-950 text-red-300'}"
 				title="Vyčistit košík"
-				onclick={() => confirm('Vyčistit košík?') && ((cart = []), (selectedCode = ''), (tier = 'moc'), (customer = null))}
+				onclick={() => {
+					// tap twice (like everywhere else on the scanner)
+					if (!clearArmed) {
+						clearArmed = true;
+						setTimeout(() => (clearArmed = false), 3500);
+						return;
+					}
+					clearArmed = false;
+					cart = [];
+					selectedCode = '';
+					tier = 'moc';
+					customer = null;
+				}}
 			>
-				✕
+				{clearArmed ? 'Vyčistit? ✕' : '✕'}
 			</button>
 		{/if}
 

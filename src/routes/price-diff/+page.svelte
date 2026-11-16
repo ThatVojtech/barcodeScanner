@@ -31,7 +31,7 @@
 <div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
-			<a href="/lookup" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+			<a href="/lookup" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 			<h1 class="flex-1 text-base font-black">Rozdíly cen</h1>
 			<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-300">{data.items.length} · skladem {inStock}</span>
 			<EanCheckMenu current="/price-diff" />

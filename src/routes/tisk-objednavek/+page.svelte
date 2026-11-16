@@ -34,7 +34,7 @@
 	let view = $state<'todo' | 'all' | 'skipped'>('todo');
 	let picked = $state<Set<number>>(new Set());
 	let progress = $state<{ done: number; total: number; number?: string } | null>(null);
-	let result = $state<{ sent: number; failed: string[] } | null>(null);
+	let result = $state<{ sent: number; failed: string[]; offline?: boolean } | null>(null);
 
 	async function load() {
 		try {
@@ -75,7 +75,12 @@
 		picked = n;
 	}
 	async function skip(id: number, on: boolean) {
-		const r = await (await fetch('/api/orders-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: on ? 'skip' : 'unskip', ids: [id] }) })).json();
+		let r;
+		try {
+			r = await (await fetch('/api/orders-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: on ? 'skip' : 'unskip', ids: [id] }) })).json();
+		} catch (e) {
+			return error('Chyba spojení: ' + (e as Error).message);
+		}
 		if (r.ok) {
 			ok();
 			list = list.map((x) => (x.id === id ? { ...x, printSkip: on, toPrint: !on && !x.printedToday } : x));
@@ -87,7 +92,7 @@
 		progress = { done: 0, total: ids.length };
 		const r = await sendOrdersToPrinter(ids, '/api/orders-print', (done, total, number) => (progress = { done, total, number }));
 		progress = null;
-		result = r;
+		result = { ...r, offline: !agentOk };
 		if (r.failed.length) error(`${r.failed.length} se nepodařilo poslat`);
 		else ok();
 		await load();
@@ -129,8 +134,12 @@
 	</div>
 
 	{#if result}
-		<div class="rounded-lg px-3 py-2 text-sm font-bold {result.failed.length ? 'bg-red-900/70 text-red-100' : 'bg-emerald-900/70 text-emerald-100'}">
-			✔ Odesláno na tiskárnu: {result.sent}
+		<div class="rounded-lg px-3 py-2 text-sm font-bold {result.failed.length ? 'bg-red-900/70 text-red-100' : result.offline ? 'bg-amber-800 text-amber-50' : 'bg-emerald-900/70 text-emerald-100'}">
+			{#if result.offline}
+				⏳ Zařazeno do fronty: {result.sent} – PC s tiskárnou neodpovídá, vytiskne se, až se zapne
+			{:else}
+				✔ Odesláno na tiskárnu: {result.sent}
+			{/if}
 			{#each result.failed as f (f)}<div class="text-xs font-normal">⚠ {f}</div>{/each}
 		</div>
 	{/if}

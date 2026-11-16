@@ -53,7 +53,7 @@
 
 <div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 px-2 py-1.5">
-		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+		<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<input
 			class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-sm text-white placeholder-gray-500"
 			placeholder="Hledat (jméno, VS, zpráva, částka)…"

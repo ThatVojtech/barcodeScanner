@@ -5,6 +5,7 @@
 	import { STAGES, parcelGuess, type Delivery, type Stage } from '$lib/tracking';
 	import DeliveryDetail from '$lib/components/DeliveryDetail.svelte';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
+	import { error } from '$lib/feedback.svelte';
 
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
@@ -53,7 +54,13 @@
 
 	async function track(code: string) {
 		trackMsg = '⏳ Hledám zásilku…';
-		const r = await (await fetch(`/api/deliveries/track?number=${encodeURIComponent(code)}`)).json();
+		let r;
+		try {
+			r = await (await fetch(`/api/deliveries/track?number=${encodeURIComponent(code)}`)).json();
+		} catch (e) {
+			trackMsg = '';
+			return error('Chyba spojení: ' + (e as Error).message);
+		}
 		trackMsg = r.ok ? '' : r.error;
 		if (r.ok) open = r.delivery.orderNumber ? { order: r.delivery.orderNumber } : { parcel: r.delivery.parcels[0]?.id };
 	}

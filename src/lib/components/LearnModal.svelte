@@ -36,6 +36,7 @@
 		if (!selected) return;
 		saving = true;
 		err = '';
+		try {
 		const res = await fetch('/api/barcodes', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -48,9 +49,13 @@
 			})
 		});
 		const r = await res.json();
-		saving = false;
 		if (r.ok) onsaved();
 		else err = r.error;
+		} catch (e) {
+			err = 'Chyba spojení: ' + (e as Error).message + ' – zkus Uložit znovu';
+		} finally {
+			saving = false;
+		}
 	}
 </script>
 

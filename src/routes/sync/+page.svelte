@@ -266,7 +266,7 @@
 
 <div class="flex flex-1 flex-col gap-2 p-2">
 	<div class="flex items-center gap-2">
-		<a href="/" class="btn bg-gray-800 px-3 py-1.5">←</a>
+		<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<!-- 5 taps on title opens hidden keybinds settings -->
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

@@ -30,6 +30,24 @@
 	// positions in the warehouse (single packages and boxes can be in different places)
 	let places = $state<{ location: string; unit: 'kus' | 'krabice' }[] | null>(null);
 	let placesOpen = $state(false);
+	// expiry dates written down at receiving (only in the WMS)
+	let expiries = $state<{ expiry: string; batch: string | null; qty: number; partner: string; at: string | null }[]>([]);
+	async function loadExpiries(productId: number) {
+		expiries = [];
+		try {
+			const r = await (await fetch(`/api/products/${productId}/expiry`)).json();
+			if (r.ok && info?.product?.id === productId) expiries = r.items;
+		} catch {}
+	}
+	const expText = (e: string) => {
+		const [y, m, d] = e.split('-');
+		return d ? `${Number(d)}. ${Number(m)}. ${y}` : `${m}/${y}`;
+	};
+	const expSoon = (e: string) => {
+		const [y, m, d] = e.split('-').map(Number);
+		const end = new Date(y, d ? m - 1 : m, d || 0);
+		return (end.getTime() - Date.now()) / 86_400_000;
+	};
 	async function loadPlaces(productId: number) {
 		places = null;
 		try {
@@ -44,6 +62,7 @@
 	let editMultiplier = $state(1);
 	let editLabel = $state('');
 	let bcBusy = $state(false);
+	let delArmed = $state(false);
 
 	const learnMode = page.url.searchParams.get('mode') === 'learn';
 
@@ -105,9 +124,12 @@
 		}
 	}
 
+	// the newest scan wins: a slower answer for an older scan must not overwrite the card
+	let lookupSeq = 0;
 	async function lookup(code: string) {
 		code = code.trim();
 		if (!code) return;
+		const my = ++lookupSeq;
 		const loc = parseLocation(code);
 		if (loc) return goto(`/pozice?loc=${loc}`);
 		priceInfo = null;
@@ -117,22 +139,24 @@
 		statusNotice = '';
 		try {
 			const r = await (await fetch(`/api/barcodes/${encodeURIComponent(code)}`)).json();
+			if (my !== lookupSeq) return;
 			if (r.found) {
 				info = r;
 				ok();
 				if (r.product?.code) checkLive(r.product.code);
 				if (r.product?.id) {
 					loadPlaces(r.product.id);
+					loadExpiries(r.product.id);
 					askIfNoLocation(r.product, r.barcode?.multiplier ?? 1, { onchange: (p) => info?.product?.id === r.product.id && (places = p) });
 				}
 				priceLoading = true;
 				fetch(`/api/pos/price?code=${encodeURIComponent(r.product.code || code)}`)
 					.then((res) => res.json())
 					.then((p) => {
-						if (p.ok) priceInfo = p;
+						if (p.ok && my === lookupSeq) priceInfo = p;
 					})
 					.catch(() => {})
-					.finally(() => (priceLoading = false));
+					.finally(() => my === lookupSeq && (priceLoading = false));
 			} else {
 				info = null;
 				buzz();
@@ -177,7 +201,13 @@
 
 	async function deleteBarcode() {
 		if (!editingBc || bcBusy) return;
-		if (!confirm(`Opravdu odstranit EAN ${editingBc.barcode} od produktu ${info.product.name}?`)) return;
+		// tap twice (like everywhere else on the scanner)
+		if (!delArmed) {
+			delArmed = true;
+			setTimeout(() => (delArmed = false), 3500);
+			return;
+		}
+		delArmed = false;
 		bcBusy = true;
 		try {
 			const res = await fetch(`/api/barcodes/${encodeURIComponent(editingBc.barcode)}`, {
@@ -211,7 +241,7 @@
 		onKey: (k) => {
 			if (k === '1' && info) showPurchasePrice = !showPurchasePrice;
 			else if (k === '2' && info) showTiers = !showTiers;
-			else if (k === '0') history.back();
+			else if (k === '0') goto('/');
 		}
 	});
 	onMount(() => {
@@ -222,7 +252,7 @@
 
 <div class="flex flex-1 flex-col gap-2 p-2">
 	<div class="flex items-center gap-2">
-		<a href="/" class="btn bg-gray-800 px-3 py-1.5">←</a>
+		<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<h1 class="flex-1 text-lg font-black">{learnMode ? 'Příjem / Naučit EAN' : 'Info o produktu'}</h1>
 		<EanCheckMenu />
 	</div>
@@ -270,6 +300,21 @@
 			{priceArmed}
 			onOverwritePrice={overwritePohodaPrice}
 		/>
+
+		{#if expiries.length}
+			<div class="rounded-lg bg-gray-900 px-2.5 py-1.5 ring-1 ring-gray-700">
+				<div class="text-[10px] font-bold text-gray-400">📅 Expirace z příjmů (nejnovější nahoře)</div>
+				{#each expiries as e, i (i)}
+					{@const days = expSoon(e.expiry)}
+					<div class="flex items-baseline gap-2 text-sm">
+						<span class="font-black {days < 0 ? 'text-red-400' : days < 90 ? 'text-amber-300' : 'text-emerald-300'}">{expText(e.expiry)}</span>
+						<span class="min-w-0 flex-1 truncate text-[11px] text-gray-400"
+							>{e.qty} ks{e.batch ? ` · šarže ${e.batch}` : ''}{e.at ? ` · přijato ${new Date(e.at).toLocaleDateString('cs-CZ')}` : ''}</span
+						>
+					</div>
+				{/each}
+			</div>
+		{/if}
 
 		<button type="button" class="flex w-full items-center gap-2 rounded-lg bg-teal-950 px-2.5 py-2 text-left ring-1 ring-teal-700/60" onclick={() => (placesOpen = true)}>
 			<span class="text-lg">📍</span>
@@ -351,7 +396,7 @@
 					disabled={bcBusy}
 					onclick={deleteBarcode}
 				>
-					🗑 Odstranit EAN
+					{delArmed ? '⚠ Opravdu? Klepni znovu' : '🗑 Odstranit EAN'}
 				</button>
 				<button
 					type="button"

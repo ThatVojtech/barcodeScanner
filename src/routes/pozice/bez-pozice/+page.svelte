@@ -111,7 +111,7 @@
 <div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col bg-black">
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
-			<a href="/pozice" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+			<a href="/pozice" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 			<h1 class="flex-1 text-base font-black">📍 Bez pozice</h1>
 			<span class="rounded bg-gray-800 px-1.5 py-0.5 text-[11px] text-gray-300">
 				{onlyStock ? `skladem ${counts.inStock}` : `${counts.products} · skladem ${counts.inStock}`}
@@ -138,7 +138,7 @@
 	<div class="flex flex-1 flex-col gap-1 overflow-auto p-1.5">
 		{#if group}
 			<div class="sticky top-0 z-10 flex items-center gap-2 rounded-lg bg-gray-900 px-2 py-1.5">
-				<button type="button" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black" onclick={() => (group = null)}>←</button>
+				<button type="button" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black" onclick={() => (group = null)}>←</button>
 				<div class="min-w-0 flex-1 text-xs leading-tight font-black text-amber-300">{group.name}</div>
 			</div>
 			{#if group.variants === null}

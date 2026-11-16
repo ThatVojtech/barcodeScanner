@@ -13,8 +13,11 @@
 	let search = $state('');
 	let onlyPaidOrCod = $state(false);
 
-	// Priority score for sorting: Nevyřízená (0) -> Rozpracováno / Vyřizuje se (1) -> PICKED waiting for Pohoda (2)
+	// Priority score for sorting: scanned but not finished (-1) -> Nevyřízená (0) -> Rozpracováno / Vyřizuje se (1)
+	// -> finished, výdejka waiting in the queue (2)
+	const needsFinish = (o: (typeof data.orders)[number]) => o.status === 'PICKED' && !o.completedAt;
 	function sortRank(o: (typeof data.orders)[number]): number {
+		if (needsFinish(o)) return -1;
 		if (o.status === 'PICKED') return 2;
 		if (o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se') return 1;
 		return 0;
@@ -57,19 +60,26 @@
 
 	async function sync() {
 		syncing = true;
-		const r = await (await fetch('/api/pohoda/sync-orders', { method: 'POST' })).json();
-		syncing = false;
-		if (r.ok) {
-			ok();
-			invalidateAll();
-		} else error(r.error);
+		try {
+			const r = await (await fetch('/api/pohoda/sync-orders', { method: 'POST' })).json();
+			if (r.ok) {
+				ok();
+				invalidateAll();
+			} else error(r.error);
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			syncing = false;
+		}
 	}
 
 	useBarcodeScanner({
 		onScan: (code) => {
-			const match = data.orders.find((o) => o.orderNumber === code.trim());
+			const c = code.trim();
+			const match = data.orders.find((o) => o.orderNumber === c);
 			if (match) goto(`/picking/${match.id}`);
-			else error('Nejdřív vyber objednávku');
+			else if (/^\d{6}(\d{2})?$/.test(c)) error(`Objednávka ${c} není mezi otevřenými – už je vyřízená, nebo ještě nedorazila z Pohody (zkus ⟳ Pohoda)`);
+			else error('Tohle není číslo objednávky – vyber objednávku ze seznamu');
 		},
 		enabled: () => contactOrderId === null,
 		onKey: (k) => {
@@ -84,7 +94,7 @@
 	<!-- Top header + B2B / B2C switch -->
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
-			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+			<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 			<div class="min-w-0 flex-1">
 				<h1 class="text-base leading-tight font-black">Vychystávání</h1>
 				<div class="truncate text-[10px] {data.lastSync && !data.lastSync.ok ? 'font-bold text-red-300' : 'text-gray-500'}">
@@ -128,13 +138,13 @@
 		<!-- Search & filter bar -->
 		<div class="flex gap-1.5">
 			<input
-				class="flex-1 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500"
+				class="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-2 text-sm text-white placeholder-gray-500"
 				placeholder="Hledat č. obj., firmu, IČO…"
 				bind:value={search}
 			/>
 			<button
 				type="button"
-				class="rounded-lg px-2 py-1 text-[10px] font-bold {onlyPaidOrCod
+				class="rounded-lg px-2.5 py-2 text-xs font-bold {onlyPaidOrCod
 					? 'bg-emerald-700 text-white'
 					: 'bg-gray-900 text-gray-400'}"
 				onclick={() => (onlyPaidOrCod = !onlyPaidOrCod)}
@@ -150,7 +160,8 @@
 			{@const activeItems = o.items.filter((x) => !x.removed)}
 			{@const req = activeItems.reduce((s, x) => s + x.requestedQty, 0)}
 			{@const pick = activeItems.reduce((s, x) => s + x.pickedQty, 0)}
-			{@const isPicked = o.status === 'PICKED'}
+			{@const isPicked = o.status === 'PICKED' && !!o.completedAt}
+			{@const unfinished = needsFinish(o)}
 			{@const isInProgress = o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se'}
 			{@const pay = payState(o)}
 			<div class="flex items-stretch gap-1.5">
@@ -158,7 +169,9 @@
 				href="/picking/{o.id}"
 				class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-l-8 px-2.5 py-2 {pay.kind === 'unpaid'
 					? 'border-red-600 bg-red-950/40'
-					: isPicked
+					: unfinished
+						? 'border-amber-400 bg-amber-950/40'
+						: isPicked
 						? 'border-emerald-500/60 bg-emerald-950/30'
 						: isInProgress
 							? 'border-amber-500/50 bg-gray-900'
@@ -180,9 +193,13 @@
 
 					<!-- Status & Payment badges from Shoptet intNote / Pohoda -->
 					<div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-						{#if isPicked}
+						{#if unfinished}
+							<span class="rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-black text-black">
+								✋ Napípáno – otevři a stiskni Dokončit
+							</span>
+						{:else if isPicked}
 							<span class="rounded bg-emerald-600/30 px-1.5 py-0.5 font-bold text-emerald-300">
-								✔ Vychystáno (čeká na Pohodu)
+								✔ Dokončeno – výdejka čeká ve frontě
 							</span>
 						{:else if o.status === 'PICKING'}
 							<span class="rounded bg-amber-500/30 px-1.5 py-0.5 font-bold text-amber-300">

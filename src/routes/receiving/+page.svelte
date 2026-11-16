@@ -66,6 +66,8 @@
 	/** TEST: codes that aren't a plain EAN (GS1 DataMatrix / GS1-128 / QR) – what they contain; nothing is stored */
 	type CodeTest = { n: number; raw: string; g: Gs1 | null; result: string };
 	let codeTests = $state<CodeTest[]>([]);
+	// the "what is in the code" panel is for testing labels only: /receiving?test
+	const showCodeTests = typeof location !== 'undefined' && new URLSearchParams(location.search).has('test');
 	let codeTestN = 0;
 	const setRes = (n: number, msg: string) => {
 		const x = codeTests.find((c) => c.n === n);
@@ -535,7 +537,17 @@
 		afterAdd(p, 1);
 	}
 
+	// "−" on the last piece removes the line: tap twice
+	let minusArmed = $state('');
 	function changeQty(l: Line, delta: number) {
+		if (delta < 0 && l.qty + delta <= 0 && minusArmed !== l.code) {
+			minusArmed = l.code;
+			buzz();
+			lastMsg = `Klepni na − znovu = odebrat ${l.name} z příjemky`;
+			setTimeout(() => minusArmed === l.code && (minusArmed = ''), 3500);
+			return;
+		}
+		minusArmed = '';
 		queue({ opId: newOpId(), type: 'add', productId: l.productId, code: l.code, name: l.name, qty: delta, multiplier: l.lastMultiplier });
 	}
 
@@ -620,7 +632,11 @@
 		busy = true;
 		const id = draftId;
 		try {
-			await flush();
+			// wait for a send that is already running, then send the rest (up to ~6 s)
+			for (let i = 0; i < 40 && (sending || pending.length) && netState !== 'offline'; i++) {
+				if (sending) await new Promise((r) => setTimeout(r, 150));
+				else await flush();
+			}
 			if (pending.length) {
 				error('Nepodařilo se odeslat všechna pípnutí na server – zkontroluj Wi-Fi a zkus znovu');
 				return;
@@ -707,7 +723,7 @@
 	<!-- ===== List of open příjemky ===== -->
 	<div class="flex h-full flex-col overflow-x-hidden bg-black">
 		<div class="flex items-center gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
-			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+			<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 			<h1 class="flex-1 text-base font-black">Příjemky</h1>
 		</div>
 
@@ -746,7 +762,7 @@
 			<div class="flex min-w-0 items-center gap-1.5">
 				<button
 					type="button"
-					class="shrink-0 rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black"
+					class="shrink-0 rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black"
 					onclick={() => {
 						leaveDraft();
 						loadDrafts();
@@ -826,7 +842,7 @@
 						{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
 					</div>
 				{/if}
-				{#if codeTests.length}
+				{#if codeTests.length && showCodeTests}
 					<div class="max-h-[40dvh] overflow-y-auto rounded-lg border border-fuchsia-600/60 bg-fuchsia-950/40 p-1.5 text-[11px]">
 						<div class="mb-1 flex items-center gap-2">
 							<span class="flex-1 font-black text-fuchsia-300">🧪 Co obsahuje kód (test)</span>
@@ -916,11 +932,15 @@
 						</button>
 
 						<div class="flex shrink-0 items-center gap-0.5">
-							<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, -1)}>−</button>
+							<button
+								type="button"
+								class="flex h-10 w-10 items-center justify-center rounded-lg text-lg font-black {minusArmed === it.code ? 'bg-red-600 text-white' : 'bg-gray-800'}"
+								onclick={() => changeQty(it, -1)}>{minusArmed === it.code ? '🗑' : '−'}</button
+							>
 							<button type="button" class="min-w-9 rounded bg-black/50 px-1.5 py-1 text-center text-xs font-black text-white" onclick={() => openQtyModal(it.code)}>
 								{it.qty} ks
 							</button>
-							<button type="button" class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black" onclick={() => changeQty(it, 1)}>+</button>
+							<button type="button" class="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-800 text-lg font-black" onclick={() => changeQty(it, 1)}>+</button>
 						</div>
 					</div>
 				{/if}

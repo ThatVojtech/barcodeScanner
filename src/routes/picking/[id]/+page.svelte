@@ -15,6 +15,7 @@
 	import ProductLocations from '$lib/components/ProductLocations.svelte';
 	import { parseLocation } from '$lib/warehouse/layout';
 	import { askIfNoLocation } from '$lib/askLocation.svelte';
+	import { scanQueue } from '$lib/scanQueue';
 
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
@@ -96,6 +97,7 @@
 		const r = await post({ barcode: code, count });
 		if (!r) return;
 		if (r.ok) {
+			if (queue.waiting > 1) lastMsg = `⏳ ukládám další pípnutí (${queue.waiting - 1})…`;
 			ok();
 			lastCode = code;
 			lastMsg = r.message;
@@ -232,8 +234,12 @@
 	let curWhy = $state('');
 	let curSuggested = $state<'CZK' | 'EUR'>('CZK');
 	let finishResult = $state<{ vydejka?: string; warnings?: string[]; queued?: boolean; error?: string } | null>(null);
+	// not paid yet (B2C): Dokončit needs an explicit "yes, I know" – unless it was paid by card here
+	let unpaidOk = $state(false);
+	const unpaidBlock = $derived(pay.kind === 'unpaid' && !cardPaid);
 	async function openFinish() {
 		finishResult = null;
+		unpaidOk = false;
 		shortConfirm = true;
 		try {
 			const r = await (await fetch(`/api/picking/${order.id}/complete`)).json();
@@ -248,7 +254,7 @@
 		busy = true;
 		try {
 			const r = await (
-				await fetch(`/api/picking/${order.id}/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ currency: cur }) })
+				await fetch(`/api/picking/${order.id}/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ currency: cur, unpaidOk: unpaidOk || !!cardPaid }) })
 			).json();
 			if (!r.ok) return error(r.error);
 			finishResult = r;
@@ -263,20 +269,48 @@
 		}
 	}
 
+	const modalOpen = () => !!learning || countPrompt || cardOpen || !!qtyItem || shortConfirm || contactOpen || shipOpen || !!locOpen || labelsOpen || printOpen || trackOpen;
+	// quick scans on slow Wi-Fi wait in line instead of being lost
+	const queue = scanQueue((c) => scan(c), {
+		wait: () => busy || modalOpen(),
+		onQueued: (n) => (lastMsg = `⏳ ukládám pípnutí… (${n} čeká)`)
+	});
 	useBarcodeScanner({
-		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen && !labelsOpen && !printOpen && !trackOpen,
+		onScan: (c) => {
+			if (locked) return;
+			if (!queue.push(c)) error('Moc pípnutí najednou – počkej, až se uloží, a pípni znovu');
+		},
+		enabled: () => !modalOpen(),
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
 			else if (k === '0') goto('/picking');
 		}
 	});
+	// quantity window: the number keys pick the count, 0 = back
+	useBarcodeScanner({
+		onScan: () => {},
+		enabled: () => !!qtyItem,
+		onKey: (k) => {
+			if (!qtyItem) return;
+			if (k === '0' || k === 'Escape') qtyItem = null;
+			else if (/^[1-9]$/.test(k) && Number(k) <= qtyItem.requested && qtyItem.requested <= 12) saveQty(Number(k));
+		}
+	});
+	async function resetLine(it: { id: number; requestedQty: number; product: { name: string } }) {
+		if (busy || locked) return;
+		const r = await post({ resetItemId: it.id });
+		if (r?.ok) {
+			ok();
+			menuItemId = null;
+			lastMsg = `↺ Vynulováno (0/${it.requestedQty}) · ${it.product.name}`;
+		} else if (r) error(r.message);
+	}
 </script>
 
 <div class="flex flex-1 flex-col gap-1.5 p-2">
 	<div class="flex items-center gap-2 border-b border-gray-800 pb-1.5">
-		<a href="/picking" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+		<a href="/picking" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<div class="min-w-0 flex-1">
 			<div class="flex items-center gap-1.5">
 				<span class="text-base font-black">{order.orderNumber}</span>
@@ -455,7 +489,7 @@
 								<button
 									type="button"
 									class="rounded-lg bg-gray-800 px-3 py-3 text-sm font-bold text-gray-300"
-									onclick={() => post({ resetItemId: it.id })}
+									onclick={() => resetLine(it)}
 								>
 									↺ Vynulovat (0/{it.requestedQty})
 								</button>
@@ -521,7 +555,7 @@
 
 	{#if done && !locked}
 		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={openFinish}>
-			✔ Hotovo → výdejka
+			✔ Dokončit → výdejka
 		</button>
 	{:else if anyPicked && !locked}
 		<button class="btn mt-auto bg-amber-600 py-3 text-base font-black text-black" disabled={busy} onclick={openFinish}>
@@ -558,6 +592,9 @@
 		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 		<div class="flex flex-col gap-2 rounded-t-2xl bg-gray-900 p-3 pb-4" onclick={(e) => e.stopPropagation()}>
 			<div class="text-lg font-black">🖨 Tisk · {order.orderNumber}</div>
+			{#if unpaidBlock}
+				<div class="rounded-xl bg-red-600 px-3 py-2 text-sm font-black text-white">⛔ NEZAPLACENO – štítek dopravce zatím nedělej, počkej na platbu</div>
+			{/if}
 			{#if carrier.kind === 'pickup'}
 				<div class="rounded-xl bg-gray-800 px-4 py-4 text-base font-black text-gray-300">🏪 Osobní odběr – štítek dopravce se netiskne</div>
 			{:else if data.glsEnabled || data.packetaEnabled}
@@ -660,7 +697,20 @@
 					{cur !== curSuggested ? `⚠ Navrženo ${curSuggested} (${curWhy})` : `Navrženo: ${curWhy}`}{cur === 'EUR' ? ' · ceny v eurech, kurz ČNB dne' : ''}
 				</div>
 			</div>
-			<button class="btn py-4 text-lg font-black {short.length ? 'bg-amber-600 text-black' : 'bg-emerald-600'}" disabled={busy} onclick={complete}>
+			{#if unpaidBlock}
+				<button
+					class="rounded-xl border-2 px-3 py-3 text-left text-sm font-black {unpaidOk ? 'border-red-400 bg-red-700 text-white' : 'border-red-600 bg-red-950 text-red-200'}"
+					onclick={() => (unpaidOk = !unpaidOk)}
+				>
+					<span class="mr-1 text-lg">{unpaidOk ? '☑' : '☐'}</span> ⛔ Objednávka je NEZAPLACENÁ – přesto ji opravdu chci dokončit
+					<span class="block text-[11px] font-bold opacity-80">Zapíše se do historie, kdo to potvrdil.</span>
+				</button>
+			{/if}
+			<button
+				class="btn py-4 text-lg font-black {short.length ? 'bg-amber-600 text-black' : 'bg-emerald-600'}"
+				disabled={busy || (unpaidBlock && !unpaidOk)}
+				onclick={complete}
+			>
 				{busy ? '⏳ Vytvářím výdejku…' : '✔ Dokončit a vytvořit výdejku'}
 			</button>
 			<button class="btn bg-gray-700" disabled={busy} onclick={() => (shortConfirm = false)}>Zpět</button>
@@ -696,6 +746,7 @@
 				<button class="btn bg-green-600 px-5">OK</button>
 			</form>
 		{/if}
+		{#if item.requested <= 12}<div class="text-[11px] font-bold text-sky-300">Můžeš zmáčknout číslo na klávesnici · 0 = zpět</div>{/if}
 		<div class="text-[11px] text-gray-400">Méně než objednáno = do výdejky půjde jen tolik kusů. Objednávku pak dokončíš tlačítkem „Dokončit s chybějícími kusy“.</div>
 		<button type="button" class="btn bg-gray-700" onclick={() => (qtyItem = null)}>Zrušit</button>
 	</div>

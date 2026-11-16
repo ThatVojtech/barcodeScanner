@@ -17,6 +17,9 @@
 	import { ok, buzz, error } from '$lib/feedback.svelte';
 	import { getLocation, parseLocation } from '$lib/warehouse/layout';
 	import type { BrandColor } from '$lib/warehouse/brands';
+	import { scanQueue } from '$lib/scanQueue';
+
+	const netErr = (e: unknown) => error('Chyba spojení: ' + (e as Error).message);
 
 	/* eslint-disable @typescript-eslint/no-explicit-any */
 	let items = $state<any[]>([]);
@@ -52,8 +55,13 @@
 		if (code !== active) session = [];
 		active = code;
 		notice = '';
-		const r = await (await fetch(`/api/locations/${encodeURIComponent(code)}`)).json();
-		if (r.ok && active === code) here = r.items;
+		try {
+			const r = await (await fetch(`/api/locations/${encodeURIComponent(code)}`)).json();
+			if (r.ok && active === code) here = r.items;
+			else if (!r.ok) error(r.message ?? 'Pozici se nepodařilo načíst');
+		} catch (e) {
+			netErr(e);
+		}
 	}
 
 	async function place(barcode: string) {
@@ -78,6 +86,8 @@
 				if (loadMode) learning = barcode;
 				else notice = `Neznámý EAN ${barcode} – nejdřív ho nauč v Info & EANy`;
 			} else error(r.message);
+		} catch (e) {
+			netErr(e);
 		} finally {
 			busy = false;
 		}
@@ -109,6 +119,9 @@
 				conflict = { barcode, product: r.product, unit, pack, elsewhere };
 				return;
 			}
+		} catch (e) {
+			netErr(e);
+			return;
 		} finally {
 			busy = false;
 		}
@@ -121,13 +134,18 @@
 		conflict = null;
 		const same = c.elsewhere.find((p) => p.unit === c.unit);
 		if (!same) return place(c.barcode);
-		const r = await (
-			await fetch(`/api/locations/item/${same.id}`, {
-				method: 'PATCH',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ location: active })
-			})
-		).json();
+		let r;
+		try {
+			r = await (
+				await fetch(`/api/locations/item/${same.id}`, {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ location: active })
+				})
+			).json();
+		} catch (e) {
+			return netErr(e);
+		}
 		if (!r.ok) return error(r.message);
 		ok();
 		await select(active);
@@ -143,7 +161,12 @@
 	}
 
 	async function showProduct(barcode: string) {
-		const r = await (await fetch(`/api/barcodes/${encodeURIComponent(barcode)}`)).json();
+		let r;
+		try {
+			r = await (await fetch(`/api/barcodes/${encodeURIComponent(barcode)}`)).json();
+		} catch (e) {
+			return netErr(e);
+		}
 		if (!r.found) {
 			buzz();
 			notice = `Neznámý EAN ${barcode}`;
@@ -160,7 +183,12 @@
 			return;
 		}
 		armed = null;
-		const r = await (await fetch(`/api/locations/item/${it.id}`, { method: 'DELETE' })).json();
+		let r;
+		try {
+			r = await (await fetch(`/api/locations/item/${it.id}`, { method: 'DELETE' })).json();
+		} catch (e) {
+			return netErr(e);
+		}
 		if (!r.ok) return error(r.message);
 		here = r.items;
 		notice = `✕ ${it.name} odebrán z ${it.location}`;
@@ -168,16 +196,23 @@
 		loadMap();
 	}
 
-	useBarcodeScanner({
-		enabled: () => !detail && !conflict && !learning,
-		onScan: (raw) => {
+	// scans wait in line (slow Wi-Fi, or a "move it here?" question open) instead of being lost
+	const queue = scanQueue(
+		async (raw) => {
 			const code = parseLocation(raw);
 			if (code) {
 				ok();
-				select(code);
+				await select(code);
 				if (loadMode) notice = `📥 Teď nahráváš do ${code}`;
-			} else if (active && loadMode) loadProduct(raw);
-			else showProduct(raw);
+			} else if (active && loadMode) await loadProduct(raw);
+			else if (!detail) await showProduct(raw); // just looking: one product card at a time
+		},
+		{ wait: () => busy || !!conflict || !!learning, onQueued: (n) => (notice = `⏳ ukládám pípnutí… (${n} čeká)`) }
+	);
+	useBarcodeScanner({
+		enabled: () => !detail && !conflict && !learning,
+		onScan: (raw) => {
+			if (!queue.push(raw)) error('Moc pípnutí najednou – počkej, až se uloží, a pípni znovu');
 		},
 		onKey: (k) => {
 			if (k === '0') {
@@ -199,7 +234,7 @@
 
 <div class="flex h-[calc(100dvh-var(--top-bar,0px))] flex-col gap-1.5 p-2">
 	<div class="flex items-center gap-2">
-		<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
+		<a href="/" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<div class="min-w-0 flex-1 text-base font-black">📍 Mapa skladu</div>
 		<a href="/pozice/bez-pozice" class="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-black text-black">❓ Bez pozice</a>
 		<button type="button" class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-black" onclick={() => (legend = !legend)}>🎨 Značky</button>
