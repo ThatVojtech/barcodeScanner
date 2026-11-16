@@ -39,8 +39,9 @@ async function prepare(o: Order) {
 	};
 	const card = await cardPaymentForOrder(o.id);
 	const isCod = /dob[ií]rk/i.test(o.paymentType ?? '') && !(card?.status === 'PAID');
-	const { total } = await pohodaOrderTotal(o.pohodaOrderId);
-	return { recipient, cod: isCod ? total : 0, value: total };
+	// in the order's own currency (EUR for the Slovak e-shop) – the carrier collects exactly that
+	const { total, currency } = await pohodaOrderTotal(o.pohodaOrderId);
+	return { recipient, cod: isCod ? total : 0, value: total, currency };
 }
 
 const active = (orderId: number) =>
@@ -98,7 +99,7 @@ export const POST = async ({ params, request, locals }) => {
 			const prep = await prepare(o);
 			// the cash on delivery shown on the scanner must still match Pohoda
 			if (Math.abs(Number(b.cod ?? 0) - prep.cod) > 0.005)
-				return json({ ok: false, error: `Dobírka se mezitím změnila na ${prep.cod} Kč – zkontroluj a potvrď znovu`, cod: prep.cod }, { status: 409 });
+				return json({ ok: false, error: `Dobírka se mezitím změnila na ${prep.cod} ${prep.currency === 'CZK' ? 'Kč' : prep.currency} – zkontroluj a potvrď znovu`, cod: prep.cod }, { status: 409 });
 
 			if (c.kind === 'packeta') {
 				const weightKg = Math.max(0.1, Math.min(30, Number(b.weight) || 0));
@@ -110,6 +111,7 @@ export const POST = async ({ params, request, locals }) => {
 					recipient: { ...prep.recipient, name: prep.recipient.person },
 					cod: prep.cod,
 					value: prep.value,
+					currency: prep.currency,
 					weightKg
 				});
 				const job = r.zpl ? await queueZpl(`Zásilkovna ${o.orderNumber}`, r.zpl) : null;
@@ -126,12 +128,12 @@ export const POST = async ({ params, request, locals }) => {
 						operatorCode: locals.operator?.code ?? null
 					})
 					.returning();
-				await logActivity(locals.operator, 'shipment_create', o.orderNumber, { carrier: 'PACKETA', parcel: s.parcelNumber, addressId: c.addressId, weightKg, cod: prep.cod });
+				await logActivity(locals.operator, 'shipment_create', o.orderNumber, { carrier: 'PACKETA', parcel: s.parcelNumber, addressId: c.addressId, weightKg, cod: prep.cod, currency: prep.currency });
 				return json({ ok: true, shipment: s, warning: job ? null : `Zásilka je vytvořená, ale štítek nepřišel (${r.labelError ?? '?'}) – vytiskni ho z klientské sekce Zásilkovny` });
 			}
 
 			const packages = Math.max(1, Math.min(20, Math.trunc(Number(b.packages) || 1)));
-			const r = await createGlsParcel({ reference: o.orderNumber, recipient: prep.recipient, packages, cod: prep.cod, content: `Obj. ${o.orderNumber}` });
+			const r = await createGlsParcel({ reference: o.orderNumber, recipient: prep.recipient, packages, cod: prep.cod, currency: prep.currency, content: `Obj. ${o.orderNumber}` });
 			const job = r.zpl ? await queueZpl(`GLS ${o.orderNumber} (${packages} ks)`, r.zpl) : null;
 			const [s] = await db
 				.insert(shipments)
@@ -146,7 +148,7 @@ export const POST = async ({ params, request, locals }) => {
 					operatorCode: locals.operator?.code ?? null
 				})
 				.returning();
-			await logActivity(locals.operator, 'shipment_create', o.orderNumber, { carrier: 'GLS', parcel: s.parcelNumber, packages, cod: prep.cod });
+			await logActivity(locals.operator, 'shipment_create', o.orderNumber, { carrier: 'GLS', parcel: s.parcelNumber, packages, cod: prep.cod, currency: prep.currency });
 			return json({ ok: true, shipment: s, warning: job ? null : 'GLS nevrátil štítek pro Zebru – vytiskni ho z MyGLS' });
 		}
 		const [s] = await db.select().from(shipments).where(and(eq(shipments.id, Number(b.shipmentId)), eq(shipments.orderId, o.id))).limit(1);

@@ -225,16 +225,40 @@
 		if (n > 1 && lastCode) await scan(lastCode, n - 1);
 	}
 
-	async function complete(confirmed = false) {
-		if (!confirmed && !confirm('Dokončit vychystání? Objednávka půjde do fronty a výdejka se vytvoří ze Synchronizace.')) return;
-		shortConfirm = false;
+	// "Dokončit": one dialog – missing pieces (if any), the výdejka's currency, then the výdejka is made right away
+	let cur = $state<'CZK' | 'EUR'>('CZK');
+	let curWhy = $state('');
+	let curSuggested = $state<'CZK' | 'EUR'>('CZK');
+	let finishResult = $state<{ vydejka?: string; warnings?: string[]; queued?: boolean; error?: string } | null>(null);
+	async function openFinish() {
+		finishResult = null;
+		shortConfirm = true;
+		try {
+			const r = await (await fetch(`/api/picking/${order.id}/complete`)).json();
+			if (r.ok) {
+				curSuggested = r.suggested;
+				cur = r.chosen === 'EUR' || r.chosen === 'CZK' ? r.chosen : r.suggested;
+				curWhy = r.why;
+			}
+		} catch {}
+	}
+	async function complete() {
 		busy = true;
-		const r = await (await fetch(`/api/picking/${order.id}/complete`, { method: 'POST' })).json();
-		busy = false;
-		if (r.ok) {
-			ok();
-			goto('/picking');
-		} else error(r.error);
+		try {
+			const r = await (
+				await fetch(`/api/picking/${order.id}/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ currency: cur }) })
+			).json();
+			if (!r.ok) return error(r.error);
+			finishResult = r;
+			if (r.vydejka && !r.warnings?.length) {
+				ok();
+				setTimeout(() => goto('/picking'), 1500);
+			} else buzz();
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			busy = false;
+		}
 	}
 
 	useBarcodeScanner({
@@ -496,11 +520,11 @@
 	</div>
 
 	{#if done && !locked}
-		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={() => complete()}>
-			✔ Hotovo → Pohoda
+		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={openFinish}>
+			✔ Hotovo → výdejka
 		</button>
 	{:else if anyPicked && !locked}
-		<button class="btn mt-auto bg-amber-600 py-3 text-base font-black text-black" disabled={busy} onclick={() => (shortConfirm = true)}>
+		<button class="btn mt-auto bg-amber-600 py-3 text-base font-black text-black" disabled={busy} onclick={openFinish}>
 			✔ Dokončit s chybějícími kusy ({short.length})
 		</button>
 	{:else if locked}
@@ -590,26 +614,57 @@
 
 {#if shortConfirm}
 	<div class="fixed inset-0 z-30 flex flex-col gap-3 bg-gray-950 p-4">
-		<div class="text-lg font-black">Dokončit s chybějícími kusy?</div>
-		<div class="text-xs text-gray-300">Zákazník dostane jen to, co je vychystané. Tyhle položky nebudou kompletní:</div>
-		<div class="flex flex-1 flex-col gap-1 overflow-auto">
-			{#each short as it (it.id)}
-				<div class="rounded-lg bg-amber-950/60 px-2.5 py-1.5 text-xs">
-					<div class="font-bold text-white">{it.product.name}</div>
-					<div class="text-amber-300">
-						{it.pickedQty === 0 ? 'nevydá se vůbec' : `vydá se ${it.pickedQty} z ${it.requestedQty} ks`} · chybí {it.requestedQty - it.pickedQty} ks
-					</div>
+		{#if finishResult}
+			{#if finishResult.vydejka}
+				<div class="text-6xl">✅</div>
+				<div class="text-xl font-black">Výdejka {finishResult.vydejka} je v Pohodě</div>
+				<div class="text-sm text-gray-300">{order.orderNumber} · {cur}</div>
+				{#each finishResult.warnings ?? [] as w (w)}<div class="rounded-lg bg-amber-900/70 px-3 py-2 text-sm font-bold text-amber-100">⚠ {w}</div>{/each}
+			{:else}
+				<div class="text-6xl">⏳</div>
+				<div class="text-xl font-black">Dokončeno, výdejka zatím nevznikla</div>
+				<div class="rounded-lg bg-amber-900/70 px-3 py-2 text-sm text-amber-100">{finishResult.error}</div>
+				<div class="text-sm text-gray-300">Objednávka čeká ve frontě na Synchronizaci – odtud se výdejka pošle znovu.</div>
+			{/if}
+			<button class="btn mt-auto bg-emerald-700 py-4 text-lg font-black" onclick={() => goto('/picking')}>OK – zpět na objednávky</button>
+		{:else}
+			<div class="text-lg font-black">{short.length ? 'Dokončit s chybějícími kusy?' : 'Dokončit a vytvořit výdejku?'}</div>
+			{#if short.length}
+				<div class="text-xs text-gray-300">Zákazník dostane jen to, co je vychystané. Tyhle položky nebudou kompletní:</div>
+				<div class="flex max-h-[40vh] flex-col gap-1 overflow-auto">
+					{#each short as it (it.id)}
+						<div class="rounded-lg bg-amber-950/60 px-2.5 py-1.5 text-xs">
+							<div class="font-bold text-white">{it.product.name}</div>
+							<div class="text-amber-300">
+								{it.pickedQty === 0 ? 'nevydá se vůbec' : `vydá se ${it.pickedQty} z ${it.requestedQty} ks`} · chybí {it.requestedQty - it.pickedQty} ks
+							</div>
+						</div>
+					{/each}
 				</div>
-			{/each}
-		</div>
-		<div class="text-[11px] text-gray-400">
-			Výdejka vydá jen vychystané kusy a tyto řádky se v Pohodě označí jako vyřízené – chybějící kusy se později nedodávají.
-			{#if short.some((i) => i.pickedQty === 0)}Řádky s 0 ks zůstanou v Pohodě otevřené; když je zákazník nechce, dej u nich ⋯ → Odstranit.{/if}
-		</div>
-		<button class="btn bg-amber-600 py-3.5 text-base font-black text-black" disabled={busy} onclick={() => complete(true)}>
-			Ano, dokončit
-		</button>
-		<button class="btn bg-gray-700" onclick={() => (shortConfirm = false)}>Zpět</button>
+				<div class="text-[11px] text-gray-400">
+					Výdejka vydá jen vychystané kusy a tyto řádky se v Pohodě označí jako vyřízené – chybějící kusy se později nedodávají.
+					{#if short.some((i) => i.pickedQty === 0)}Řádky s 0 ks zůstanou v Pohodě otevřené; když je zákazník nechce, dej u nich ⋯ → Odstranit.{/if}
+				</div>
+			{/if}
+			<div class="mt-auto flex flex-col gap-1.5">
+				<div class="text-sm font-bold">Měna výdejky</div>
+				<div class="grid grid-cols-2 gap-2">
+					{#each ['CZK', 'EUR'] as const as c (c)}
+						<button
+							class="rounded-xl py-3.5 text-xl font-black {cur === c ? 'bg-sky-600 text-white ring-2 ring-white' : 'bg-gray-800 text-gray-400'}"
+							onclick={() => (cur = c)}>{c === 'CZK' ? '🇨🇿 CZK' : '🇸🇰 EUR'}</button
+						>
+					{/each}
+				</div>
+				<div class="text-xs {cur !== curSuggested ? 'font-bold text-amber-300' : 'text-gray-400'}">
+					{cur !== curSuggested ? `⚠ Navrženo ${curSuggested} (${curWhy})` : `Navrženo: ${curWhy}`}{cur === 'EUR' ? ' · ceny v eurech, kurz ČNB dne' : ''}
+				</div>
+			</div>
+			<button class="btn py-4 text-lg font-black {short.length ? 'bg-amber-600 text-black' : 'bg-emerald-600'}" disabled={busy} onclick={complete}>
+				{busy ? '⏳ Vytvářím výdejku…' : '✔ Dokončit a vytvořit výdejku'}
+			</button>
+			<button class="btn bg-gray-700" disabled={busy} onclick={() => (shortConfirm = false)}>Zpět</button>
+		{/if}
 	</div>
 {/if}
 

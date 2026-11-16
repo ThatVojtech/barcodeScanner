@@ -10,7 +10,7 @@
 	type Rcp = { name: string; street: string; city: string; zip: string; country: string; phone: string; email: string };
 	let { orderId, onclose, onchange }: { orderId: number; onclose: () => void; onchange?: (n: number) => void } = $props();
 
-	let info = $state<{ carrier: Carrier; blocked: string | null; recipient?: Rcp; cod?: number; shipments: Shipment[] } | null>(null);
+	let info = $state<{ carrier: Carrier; blocked: string | null; recipient?: Rcp; cod?: number; currency?: string; shipments: Shipment[] } | null>(null);
 	let err = $state('');
 	let msg = $state('');
 	let packages = $state(1);
@@ -83,6 +83,7 @@
 		}
 	}
 	const fmt = (n: number) => n.toLocaleString('cs-CZ', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+	const money = $derived(!info?.currency || info.currency === 'CZK' ? 'Kč' : info.currency === 'EUR' ? '€' : info.currency);
 	const canCreate = $derived(
 		!!info && !info.blocked && !!info.recipient && !info.shipments.length && (!isPacketa || weight > 0) && (info.carrier.kind !== 'none' || confirmNone)
 	);
@@ -106,7 +107,7 @@
 		{#each info.shipments as s (s.id)}
 			<div class="flex flex-col gap-1.5 rounded-lg bg-emerald-950 p-2.5 ring-1 ring-emerald-500/40">
 				<div class="text-sm font-black text-emerald-200">✔ {carrierName(s.carrier)} – zásilka {s.parcelNumber}</div>
-				<div class="text-xs text-emerald-300/80">{s.packages} {s.packages === 1 ? 'balík' : 'balíky'}{s.cod ? ` · dobírka ${fmt(s.cod)} Kč` : ''}</div>
+				<div class="text-xs text-emerald-300/80">{s.packages} {s.packages === 1 ? 'balík' : 'balíky'}{s.cod ? ` · dobírka ${fmt(s.cod)} ${money}` : ''}</div>
 				<div class="flex gap-1.5">
 					<button class="btn flex-1 bg-gray-700 py-2 text-xs" disabled={busy} onclick={() => reprint(s)}>🖨 Tisknout znovu</button>
 					<button class="btn flex-1 py-2 text-xs {cancelArmed === s.id ? 'bg-red-600' : 'bg-gray-800'}" disabled={busy} onclick={() => cancel(s)}>
@@ -135,7 +136,7 @@
 				</div>
 			{/if}
 			<div class="rounded-lg px-3 py-2 text-sm font-bold {info.cod ? 'bg-amber-900/60 text-amber-200' : 'bg-gray-900 text-gray-300'}">
-				{info.cod ? `💰 Dobírka ${fmt(info.cod)} Kč` : 'Bez dobírky'}
+				{info.cod ? `💰 Dobírka ${fmt(info.cod)} ${money}` : 'Bez dobírky'}
 			</div>
 
 			{#if !info.shipments.length}

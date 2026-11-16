@@ -95,6 +95,8 @@ export async function createPacket(p: {
 	cod: number;
 	value: number;
 	weightKg: number;
+	/** CZK, or EUR for the Slovak e-shop */
+	currency?: string;
 }) {
 	if (!p.addressId) throw new Error('V dopravě chybí číslo výdejního místa Zásilkovny – zásilku vytvoř v Zásilkovně ručně');
 	if (!p.recipient.phone && !p.recipient.email) throw new Error('Zásilkovna potřebuje telefon nebo e-mail zákazníka – doplň ho v Pohodě');
@@ -116,7 +118,7 @@ export async function createPacket(p: {
 			phone: p.recipient.phone.replace(/\s/g, '').slice(0, 20),
 			addressId: p.addressId,
 			cod: p.cod > 0 ? p.cod.toFixed(2) : undefined,
-			currency: 'CZK',
+			currency: p.currency || 'CZK',
 			value: Math.max(1, p.value).toFixed(2),
 			weight: p.weightKg.toFixed(3),
 			eshop: env.PACKETA_SENDER || undefined,

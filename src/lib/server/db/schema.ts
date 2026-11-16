@@ -95,6 +95,11 @@ export const orders = pgTable('orders', {
 	/** výdejka made from the order (needed for the invoice) */
 	vydejkaId: integer('vydejka_id'),
 	vydejkaNumber: varchar('vydejka_number', { length: 64 }),
+	/** currency of the order in Pohoda (EUR for the Slovak e-shop; null = CZK) and the delivery country */
+	currency: varchar('currency', { length: 3 }),
+	country: varchar('country', { length: 2 }),
+	/** currency chosen for the výdejka when finishing (null = the suggestion) */
+	vydejkaCurrency: varchar('vydejka_currency', { length: 3 }),
 	/** when the výdejka was made (list of výdejky to invoice) */
 	syncedAt: timestamp('synced_at'),
 	invoiceId: integer('invoice_id'),

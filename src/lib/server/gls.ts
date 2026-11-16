@@ -87,7 +87,7 @@ const sender = (): Address => {
 export type GlsRecipient = { name: string; street: string; city: string; zip: string; country: string; phone: string; email: string };
 
 /** Creates the parcel at GLS and returns its numbers and the ZPL label (for all packages) */
-export async function createGlsParcel(p: { reference: string; recipient: GlsRecipient; packages: number; cod: number; content: string }) {
+export async function createGlsParcel(p: { reference: string; recipient: GlsRecipient; packages: number; cod: number; currency?: string; content: string }) {
 	const st = splitStreet(p.recipient.street);
 	if (!st.number) throw new Error(`V adrese „${p.recipient.street}“ chybí číslo domu – oprav adresu v Pohodě`);
 	const delivery: Address = {
@@ -112,7 +112,7 @@ export async function createGlsParcel(p: { reference: string; recipient: GlsReci
 		PickupAddress: sender(),
 		DeliveryAddress: delivery,
 		ServiceList: services,
-		...(p.cod > 0 ? { CODAmount: Math.round(p.cod * 100) / 100, CODCurrency: 'CZK', CODReference: p.reference } : {})
+		...(p.cod > 0 ? { CODAmount: Math.round(p.cod * 100) / 100, CODCurrency: p.currency || 'CZK', CODReference: p.reference } : {})
 	};
 	const r = await call('PrintLabels', { TypeOfPrinter: 'ThermoZPL', PrintPosition: 1, ShowPrintDialog: false, ParcelList: [parcel] });
 	const errs = errorsText(r.PrintLabelsErrorList);

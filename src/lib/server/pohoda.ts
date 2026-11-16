@@ -9,7 +9,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './db';
 import { products, productBarcodes, orders, orderItems, posQueue, partners, receivingQueue, appMeta } from './db/schema';
 import { signature } from './auth';
-import { isPrijemkaSending, whileSending } from './sending';
+import { isOrderSending, isPrijemkaSending, whileSending } from './sending';
+import { cnbRates } from './cnb';
+import { suggestCurrency, type DocCurrency } from '$lib/orderCurrency';
 import { eanProblem } from '$lib/ean';
 import { cardPaymentForOrder, paidCardPaymentForSale } from './comgate';
 import { upsertContacts } from './contacts';
@@ -674,6 +676,8 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 		const customerIco = str(addr.ico) || null;
 		const isB2b = Boolean(customerIco) || /B2B/i.test(intNote) || /B2B/i.test(str(h.text));
 		const paymentType = str(h.paymentType?.ids ?? h.paymentType?.paymentType) || null;
+		const currency = str(o.orderSummary?.foreignCurrency?.currency?.ids).toUpperCase() || null;
+		const country = (str(h.partnerIdentity?.shipToAddress?.country?.ids) || str(addr.country?.ids)).toUpperCase().slice(0, 2) || null;
 
 		if (customerName && customerName !== 'Zákazník') {
 			await db
@@ -696,7 +700,9 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 					shoptetStatus,
 					isPaid,
 					paymentType,
-					extraLines
+					extraLines,
+					currency,
+					country
 				})
 				.onConflictDoUpdate({
 					target: orders.pohodaOrderId,
@@ -710,7 +716,9 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 						shoptetStatus,
 						isPaid,
 						paymentType,
-						extraLines
+						extraLines,
+						currency,
+						country
 					}
 				})
 				.returning({ id: orders.id });
@@ -784,12 +792,19 @@ export async function pohodaOrderTotal(pohodaOrderId: number) {
 	if (!inner) throw new Error('Objednávka v Pohodě není (smazaná?)');
 	const sum = inner.match(/<ord:orderSummary>([\s\S]*?)<\/ord:orderSummary>/)?.[1] ?? '';
 	const foreign = sum.match(/<ord:foreignCurrency>([\s\S]*?)<\/ord:foreignCurrency>/)?.[1] ?? '';
-	if (/<typ:priceSum>\s*[1-9]/.test(foreign)) throw new Error('Objednávka je v cizí měně – na terminál ji pošli ručně');
+	const cur = foreign.match(/<typ:currency>[\s\S]*?<typ:ids>([^<]+)<\/typ:ids>/)?.[1]?.trim();
+	if (cur && cur !== 'CZK') {
+		// order in a foreign currency (Slovak e-shop): the total in that currency
+		const f = (t: string) => parseFloat(foreign.match(new RegExp(`<typ:${t}>([^<]+)</typ:${t}>`))?.[1] ?? '0') || 0;
+		const total = f('priceSum') + f('priceRound');
+		if (!(total > 0)) throw new Error('V objednávce v Pohodě není žádná částka');
+		return { total: Math.round(total * 100) / 100, currency: cur, executed: /<ord:isExecuted>true<\/ord:isExecuted>/.test(inner) };
+	}
 	const home = sum.match(/<ord:homeCurrency>([\s\S]*?)<\/ord:homeCurrency>/)?.[1] ?? '';
 	const val = (re: RegExp) => [...home.matchAll(re)].reduce((t, m) => t + (parseFloat(m[1]) || 0), 0);
 	const total = val(/<typ:priceNone>([^<]+)</g) + val(/<typ:price\w*Sum>([^<]+)</g) + val(/<typ:priceRound>([^<]+)</g);
 	if (!home || !(total > 0)) throw new Error('V objednávce v Pohodě není žádná částka');
-	return { total: Math.round(total * 100) / 100, executed: /<ord:isExecuted>true<\/ord:isExecuted>/.test(inner) };
+	return { total: Math.round(total * 100) / 100, currency: 'CZK', executed: /<ord:isExecuted>true<\/ord:isExecuted>/.test(inner) };
 }
 
 export type OrderAddress = { company: string; name: string; street: string; city: string; zip: string; country: string };
@@ -898,7 +913,9 @@ async function vydejkaQuantities(vydejkaId: number) {
 		if (code && p != null) prices.set(code, p);
 	}
 	const number = raw.match(/<vyd:vydejkaHeader>[\s\S]*?<typ:numberRequested[^>]*>([^<]+)</)?.[1] ?? '';
-	return { qty, number, prices };
+	const sum = raw.match(/<vyd:vydejkaSummary>([\s\S]*?)<\/vyd:vydejkaSummary>/)?.[1] ?? '';
+	const currency = sum.match(/<vyd:foreignCurrency>[\s\S]*?<typ:currency>[\s\S]*?<typ:ids>([^<]+)<\/typ:ids>/)?.[1]?.trim().toUpperCase() ?? '';
+	return { qty, number, prices, currency };
 }
 
 /**
@@ -1043,12 +1060,44 @@ export async function planVydejka(orderId: number) {
 	return { order, lines, extras: order.extraLines ?? [], removed, notPicked, warnings };
 }
 
+/** Currency of an order (from its summary) and the delivery country (ship-to, else billing) */
+function orderCurrencyInfo(inner: string) {
+	const foreign = inner.match(/<ord:orderSummary>[\s\S]*?<ord:foreignCurrency>([\s\S]*?)<\/ord:foreignCurrency>/)?.[1] ?? '';
+	const currency = foreign.match(/<typ:currency>[\s\S]*?<typ:ids>([^<]+)<\/typ:ids>/)?.[1]?.trim().toUpperCase() || null;
+	const party = inner.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
+	const countryIn = (x: string) => x.match(/<typ:country>[\s\S]*?<typ:ids>([^<]+)<\/typ:ids>/)?.[1]?.trim().toUpperCase().slice(0, 2) || null;
+	const ship = party.match(/<typ:shipToAddress>([\s\S]*?)<\/typ:shipToAddress>/)?.[1] ?? '';
+	const bill = party.match(/<typ:address>([\s\S]*?)<\/typ:address>/)?.[1] ?? '';
+	return { currency, country: countryIn(ship) || countryIn(bill), foreign };
+}
+
+/** Reads the order's currency / country from Pohoda (read only) and remembers it (orders picked before this existed) */
+export async function refreshOrderCurrency(orderId: number) {
+	const [o] = await db.select({ pohodaOrderId: orders.pohodaOrderId }).from(orders).where(eq(orders.id, orderId)).limit(1);
+	if (!o) return null;
+	const inner = await fetchPohodaOrderRaw(o.pohodaOrderId);
+	if (!inner) return null;
+	const { currency, country } = orderCurrencyInfo(inner);
+	await db.update(orders).set({ currency, country }).where(eq(orders.id, orderId));
+	return { currency, country };
+}
+
+/** Rate for a foreign-currency výdejka: ČNB of the day; the order's own rate only when ČNB can't be reached */
+async function docRate(cur: string, orderRate: number) {
+	const c = await cnbRates();
+	const r = c.rates.find((x) => x.code === cur);
+	if (r) return { rate: r.rate, amount: r.amount, source: `ČNB ${c.date}${c.stale ? ', starší' : ''}` };
+	if (orderRate > 0) return { rate: orderRate, amount: 1, source: 'kurz z objednávky' };
+	throw new Error(`Kurz ${cur} z ČNB teď nejde zjistit – zkus to za chvíli`);
+}
+
 /**
  * Finishes a picked order in Pohoda WITHOUT changing the order itself:
  * creates one výdejka that takes exactly the picked quantities from the order lines
  * (Pohoda then marks the order as Vyřízeno); swapped products are added as normal stock lines.
  */
 export async function completeOrderInPohoda(orderId: number, fallbackCode?: string | null) {
+	if (isOrderSending(orderId)) throw new Error('Výdejka se k této objednávce právě vytváří – chvilku počkej');
 	return whileSending('order', orderId, () => completeOrder(orderId, fallbackCode));
 }
 
@@ -1095,6 +1144,38 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 			throw new Error(`Položka ${l.code} už v objednávce v Pohodě není – objednávka se mezitím změnila, stáhni ji znovu.`);
 	}
 
+	// Currency of the výdejka: the picker's choice, else the suggestion (EUR order / parcel to Slovakia → EUR)
+	const ci = orderCurrencyInfo(inner);
+	const docCur: DocCurrency = order.vydejkaCurrency === 'EUR' || order.vydejkaCurrency === 'CZK' ? order.vydejkaCurrency : suggestCurrency(ci).currency;
+	const sumForeign = ci.foreign;
+	const orderCur = ci.currency || 'CZK';
+	const fx = docCur === 'CZK' ? null : await docRate(docCur, orderCur === docCur ? parseFloat(sumForeign.match(/<typ:rate>([^<]+)<\/typ:rate>/)?.[1] ?? '') : NaN);
+	/** unit price of an order line in the výdejka's currency (the order's own EUR price when it is in EUR) */
+	const unitIn = (x: string): number | null => {
+		if (!fx) return null;
+		const block = (t: string) => x.match(new RegExp(`<ord:${t}>([\\s\\S]*?)</ord:${t}>`))?.[1] ?? '';
+		const up = (b: string) => {
+			const v = b.match(/<typ:unitPrice>([^<]+)<\/typ:unitPrice>/)?.[1];
+			return v == null ? null : parseFloat(v);
+		};
+		const f = up(block('foreignCurrency'));
+		if (orderCur === docCur && f != null && Number.isFinite(f)) return f;
+		const h = up(block('homeCurrency'));
+		return h != null && Number.isFinite(h) ? Math.round((h / fx.rate) * fx.amount * 100) / 100 : null;
+	};
+	const payVatOf = (x: string) => x.match(/<ord:payVAT>([^<]+)<\/ord:payVAT>/)?.[1];
+	/** price elements of a line in a foreign-currency výdejka (payVAT as in the order, the price in EUR) */
+	const fxPrice = (x: string) => {
+		const p = unitIn(x);
+		const pv = payVatOf(x);
+		return `${pv ? `<vyd:payVAT>${pv}</vyd:payVAT>` : ''}${p != null ? `<vyd:foreignCurrency><typ:unitPrice>${p.toFixed(2)}</typ:unitPrice></vyd:foreignCurrency>` : ''}`;
+	};
+	/** a custom price (CZK with VAT) in the výdejka's currency */
+	const customPrice = (l: VydejkaPlanLine) =>
+		!fx || l.priceOverride == null
+			? customPriceXml(l)
+			: `<vyd:payVAT>true</vyd:payVAT><vyd:discountPercentage>0</vyd:discountPercentage><vyd:foreignCurrency><typ:unitPrice>${((l.priceOverride / fx.rate) * fx.amount).toFixed(2)}</typ:unitPrice></vyd:foreignCurrency>`;
+
 	// Header: same partner and customer order number as the order, so the invoice made from the výdejka pairs with it
 	const partnerXml = inner.match(/<ord:partnerIdentity>([\s\S]*?)<\/ord:partnerIdentity>/)?.[1] ?? '';
 	const numberOrder = inner.match(/<ord:numberOrder>([^<]*)<\/ord:numberOrder>/)?.[1] ?? '';
@@ -1107,24 +1188,33 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 	];
 	const card = await cardPaymentForOrder(order.id);
 	const cardNote = card?.status === 'PAID' ? ` | Zaplaceno kartou na prodejně: ${card.price / 100} Kč, Comgate ${card.transId}` : '';
-	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''}${cardNote} ${marker(extId)}`;
+	const fxNote = fx ? ` | ${docCur}, kurz ${fx.rate}${fx.amount !== 1 ? `/${fx.amount}` : ''} (${fx.source})` : '';
+	const intNote = `WMS: vychystal=${signature(picker)}${mods.length ? ' | ' + mods.join(', ') : ''}${cardNote}${fxNote} ${marker(extId)}`;
 
 	const itemsXml = lines
 		.map((l) => {
 			if (l.kind === 'link') {
-				return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${l.pohodaItemId}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${l.qty}</vyd:quantity>${customPriceXml(l)}</vyd:vydejkaItem>`;
+				return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${l.pohodaItemId}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${l.qty}</vyd:quantity>${l.priceOverride != null ? customPrice(l) : fx ? fxPrice(pohodaItems.get(l.pohodaItemId!) ?? '') : ''}</vyd:vydejkaItem>`;
 			}
 			if (l.priceOverride != null) {
 				const orig = [...pohodaItems.values()].find((x) => x.includes(`<typ:ids>${l.originalCode}</typ:ids>`)) ?? '';
 				const rate = orig.match(/<ord:rateVAT[^>]*>([^<]+)<\/ord:rateVAT>/)?.[1];
-				return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${customPriceXml(l)}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
+				return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${customPrice(l)}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
 			}
 			// Swapped product: same price as the ordered one
 			const orig = [...pohodaItems.values()].find((x) => x.includes(`<typ:ids>${l.originalCode}</typ:ids>`)) ?? '';
-			const price = orig.match(/<typ:unitPrice>([^<]+)<\/typ:unitPrice>/)?.[1];
-			const payVat = orig.match(/<ord:payVAT>([^<]+)<\/ord:payVAT>/)?.[1];
+			const price = orig.match(/<ord:homeCurrency>[\s\S]*?<typ:unitPrice>([^<]+)<\/typ:unitPrice>/)?.[1];
+			const payVat = payVatOf(orig);
 			const rate = orig.match(/<ord:rateVAT[^>]*>([^<]+)<\/ord:rateVAT>/)?.[1];
-			return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${payVat ? `<vyd:payVAT>${payVat}</vyd:payVAT>` : ''}${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${price ? `<vyd:homeCurrency><typ:unitPrice>${price}</typ:unitPrice></vyd:homeCurrency>` : ''}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
+			const fp = fx ? unitIn(orig) : null;
+			const priceXml = fx
+				? fp != null
+					? `<vyd:foreignCurrency><typ:unitPrice>${fp.toFixed(2)}</typ:unitPrice></vyd:foreignCurrency>`
+					: ''
+				: price
+					? `<vyd:homeCurrency><typ:unitPrice>${price}</typ:unitPrice></vyd:homeCurrency>`
+					: '';
+			return `<vyd:vydejkaItem><vyd:text>${esc(l.name)}</vyd:text><vyd:quantity>${l.qty}</vyd:quantity>${payVat ? `<vyd:payVAT>${payVat}</vyd:payVAT>` : ''}${rate ? `<vyd:rateVAT>${rate}</vyd:rateVAT>` : ''}${priceXml}<vyd:note>${esc(`Záměna za ${l.originalCode}`)}</vyd:note><vyd:code>${esc(l.code)}</vyd:code><vyd:stockItem><typ:stockItem><typ:ids>${esc(l.code)}</typ:ids></typ:stockItem></vyd:stockItem></vyd:vydejkaItem>`;
 		})
 		.join('');
 	if (!itemsXml) throw new Error('Nic k vydání – objednávka nemá žádnou napípanou položku.');
@@ -1138,13 +1228,17 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 			const done = parseFloat(x.match(/<ord:delivered>([^<]+)<\/ord:delivered>/)?.[1] ?? '0');
 			const left = Math.round((q - done) * 1000) / 1000;
 			if (!(left > 0)) return '';
-			return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${id}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${left}</vyd:quantity></vyd:vydejkaItem>`;
+			return `<vyd:vydejkaItem><vyd:link><typ:sourceAgenda>receivedOrder</typ:sourceAgenda><typ:sourceItemId>${id}</typ:sourceItemId><typ:settingsSourceDocumentOrderItem><typ:linkOrderItemToIssueSlip>setFlagExecuted</typ:linkOrderItemToIssueSlip></typ:settingsSourceDocumentOrderItem></vyd:link><vyd:quantity>${left}</vyd:quantity>${fx ? fxPrice(x) : ''}</vyd:vydejkaItem>`;
 		})
 		.join('');
 
 	const xml = envelope(
 		`vyd${order.id}`,
-		`<vyd:vydejka version="2.0"><vyd:vydejkaHeader>${extIdXml('vyd', extId)}<vyd:date>${today()}</vyd:date>${numberOrder ? `<vyd:numberOrder>${numberOrder}</vyd:numberOrder>` : ''}<vyd:text>${esc(`Výdej k obj. ${order.orderNumber}`)}</vyd:text>${partnerXml ? `<vyd:partnerIdentity>${partnerXml}</vyd:partnerIdentity>` : ''}<vyd:intNote>${esc(intNote)}</vyd:intNote></vyd:vydejkaHeader><vyd:vydejkaDetail>${itemsXml}${extrasXml}</vyd:vydejkaDetail></vyd:vydejka>`
+		`<vyd:vydejka version="2.0"><vyd:vydejkaHeader>${extIdXml('vyd', extId)}<vyd:date>${today()}</vyd:date>${numberOrder ? `<vyd:numberOrder>${numberOrder}</vyd:numberOrder>` : ''}<vyd:text>${esc(`Výdej k obj. ${order.orderNumber}`)}</vyd:text>${partnerXml ? `<vyd:partnerIdentity>${partnerXml}</vyd:partnerIdentity>` : ''}<vyd:intNote>${esc(intNote)}</vyd:intNote></vyd:vydejkaHeader><vyd:vydejkaDetail>${itemsXml}${extrasXml}</vyd:vydejkaDetail>${
+			fx
+				? `<vyd:vydejkaSummary><vyd:foreignCurrency><typ:currency><typ:ids>${docCur}</typ:ids></typ:currency><typ:rate>${fx.rate}</typ:rate><typ:amount>${fx.amount}</typ:amount></vyd:foreignCurrency></vyd:vydejkaSummary>`
+				: ''
+		}</vyd:vydejka>`
 	);
 	const { item } = await pohodaRequest(xml);
 	const producedId = str(item?.vydejkaResponse?.producedDetails?.id);
@@ -1162,9 +1256,12 @@ async function completeOrder(orderId: number, fallbackCode?: string | null) {
 				const got = back.qty.get(code) ?? 0;
 				if (Math.abs(got - q) > 0.001) warnings.push(`${code}: vydáno ${got} ks místo ${q} ks (v Pohodě chybí sklad?)`);
 			}
+			if (fx && back.currency !== docCur)
+				warnings.push(`Výdejka měla být v ${docCur}, ale Pohoda ji udělala v ${back.currency || 'CZK'} – oprav ji v Pohodě`);
+			if (!fx && back.currency && back.currency !== 'CZK') warnings.push(`Výdejka je v ${back.currency}, měla být v CZK – zkontroluj ji v Pohodě`);
 			// custom prices: check Pohoda really used them
 			for (const l of lines) {
-				if (l.priceOverride == null) continue;
+				if (l.priceOverride == null || fx) continue;
 				const got = back.prices.get(l.code);
 				if (got == null || Math.abs(got - l.priceOverride) > 0.011)
 					warnings.push(`${l.code}: cena ve výdejce ${got == null ? '?' : got.toFixed(2)} Kč místo ${l.priceOverride.toFixed(2)} Kč s DPH – oprav ji v Pohodě`);

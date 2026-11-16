@@ -12,6 +12,13 @@ async function load(orderId: number) {
 	return o;
 }
 
+/** the terminal takes only CZK – an order in EUR (Slovak e-shop) is refused as before */
+async function czkTotal(pohodaOrderId: number) {
+	const t = await pohodaOrderTotal(pohodaOrderId);
+	if (t.currency !== 'CZK') throw new Error('Objednávka je v cizí měně – na terminál ji pošli ručně');
+	return t;
+}
+
 /** Picking order paid at the counter: terminal state, amount from Pohoda, payment already made */
 export const GET = async ({ url }) => {
 	const orderId = Number(url.searchParams.get('orderId'));
@@ -19,7 +26,7 @@ export const GET = async ({ url }) => {
 	try {
 		const o = await load(orderId);
 		const payment = await cardPaymentForOrder(o.id);
-		const [term, amount] = await Promise.allSettled([terminalState(), pohodaOrderTotal(o.pohodaOrderId)]);
+		const [term, amount] = await Promise.allSettled([terminalState(), czkTotal(o.pohodaOrderId)]);
 		return json({
 			ok: true,
 			enabled: true,
@@ -39,7 +46,7 @@ export const POST = async ({ request, locals }) => {
 	const b = await request.json().catch(() => ({}));
 	try {
 		const o = await load(Number(b.orderId));
-		const { total } = await pohodaOrderTotal(o.pohodaOrderId);
+		const { total } = await czkTotal(o.pohodaOrderId);
 		// the amount shown on the scanner must still be the amount in Pohoda
 		if (b.total != null && Math.abs(Number(b.total) - total) > 0.005)
 			return json({ ok: false, error: `Částka v Pohodě se mezitím změnila na ${total} Kč – zkontroluj a pošli znovu`, total }, { status: 409 });

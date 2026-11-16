@@ -13,6 +13,23 @@
 
 	type Found = { id: number; code: string; name: string; stockQuantity: number };
 	let editing = $state<number | null>(null);
+	// click on a paired label → big preview of what is being confirmed
+	type Peek = { labelId: number; products: number[]; name: string; status: string | null; score: number | null; productId: number };
+	let peek = $state<Peek | null>(null);
+	let peekLabel = $state<{ title: string; source: string; paras: LabelPara[] } | null>(null);
+	let peekErr = $state('');
+	async function openPeek(p: Peek) {
+		peek = p;
+		peekLabel = null;
+		peekErr = '';
+		try {
+			const r = await (await fetch(`/admin/popisky/label/${p.labelId}`)).json();
+			if (r.ok) peekLabel = r.label;
+			else peekErr = r.error;
+		} catch (e) {
+			peekErr = (e as Error).message;
+		}
+	}
 	let adding = $state<number | null>(null);
 	let search = $state('');
 	let found = $state<Found[]>([]);
@@ -169,12 +186,17 @@
 					{#if one}
 						{@const v = g.variants[0]}
 						<div class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs {v.status === 'confirmed' ? 'bg-emerald-950' : v.status ? 'bg-amber-950' : 'bg-gray-950'}">
-							<span class="min-w-0 flex-1">
-								{#if v.labelId}
-									<span class="text-gray-400">popisek:</span> <b class="text-white">{v.labelTitle}</b>
+							{#if v.labelId}
+								<button
+									class="min-w-0 flex-1 rounded px-1 py-0.5 text-left hover:bg-white/10"
+									title="Ukázat popisek"
+									onclick={() => openPeek({ labelId: v.labelId!, products: g.variants.map((x) => x.id), name: g.name, status: v.status, score: v.score, productId: v.id })}
+								>
+									<span class="text-gray-400">popisek:</span> <b class="text-white underline decoration-dotted">{v.labelTitle}</b>
 									{#if v.status === 'confirmed'}<span class="text-emerald-400">✔ potvrzeno</span>{:else}<span class="font-bold text-amber-300">návrh {Math.round((v.score ?? 0) * 100)} %</span>{/if}
-								{:else}<span class="text-gray-500">bez popisku</span>{/if}
-							</span>
+									<span class="text-sky-300">👁 náhled</span>
+								</button>
+							{:else}<span class="min-w-0 flex-1 text-gray-500">bez popisku</span>{/if}
 							{#if v.status === 'suggested'}
 								<form method="POST" action="?/confirm" use:enhance>
 									<input type="hidden" name="products" value={g.variants.map((x) => x.id).join(',')} />
@@ -192,7 +214,14 @@
 								<div class="flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1 text-xs {v.status === 'confirmed' ? 'bg-emerald-950' : v.status ? 'bg-amber-950' : 'bg-gray-950'}">
 									<span class="w-40 truncate font-bold text-gray-200" title={v.name}>{v.label ?? v.name}</span>
 									<span class="w-12 text-right text-gray-500">{v.stock} ks</span>
-									<span class="min-w-0 flex-1 truncate">{#if v.labelId}<b>{v.labelTitle}</b> {v.status === 'confirmed' ? '✔' : `· návrh ${Math.round((v.score ?? 0) * 100)} %`}{:else}<span class="text-gray-500">bez popisku</span>{/if}</span>
+									{#if v.labelId}
+										<button
+											class="min-w-0 flex-1 truncate rounded px-1 text-left hover:bg-white/10"
+											title="Ukázat popisek"
+											onclick={() => openPeek({ labelId: v.labelId!, products: [v.id], name: v.name, status: v.status, score: v.score, productId: v.id })}
+											><b class="underline decoration-dotted">{v.labelTitle}</b> {v.status === 'confirmed' ? '✔' : `· návrh ${Math.round((v.score ?? 0) * 100)} %`} 👁</button
+										>
+									{:else}<span class="min-w-0 flex-1 truncate text-gray-500">bez popisku</span>{/if}
 									{#if v.status === 'suggested'}
 										<form method="POST" action="?/confirm" use:enhance>
 											<input type="hidden" name="products" value={v.id} />
@@ -366,5 +395,56 @@
 			{#if upMsg}<div class="rounded p-2 text-xs font-bold {upMsg.startsWith('✔') ? 'bg-emerald-950 text-emerald-300' : 'bg-red-950 text-red-300'}">{upMsg}</div>{/if}
 			<button class="rounded-lg bg-teal-700 py-2 font-black" disabled={upBusy}>{upBusy ? 'Ukládám…' : 'Přidat popisek'}</button>
 		</form>
+	</div>
+{/if}
+
+{#if peek}
+	{@const pk = peek}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onclick={() => (peek = null)}>
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="flex max-h-full w-full max-w-lg flex-col gap-3 overflow-auto rounded-2xl bg-gray-900 p-4" onclick={(e) => e.stopPropagation()}>
+			<div>
+				<div class="text-xs text-gray-400">Produkt</div>
+				<div class="text-base font-black text-white">{pk.name}</div>
+				{#if pk.products.length > 1}<div class="text-xs text-gray-400">platí pro všech {pk.products.length} příchutí</div>{/if}
+			</div>
+			{#if peekErr}<div class="rounded bg-red-900/60 p-2 text-sm text-red-200">{peekErr}</div>
+			{:else if !peekLabel}<div class="py-10 text-center text-gray-400">Načítám…</div>
+			{:else}
+				<div class="flex justify-center rounded-xl bg-gray-950 p-3">
+					<canvas use:preview={peekLabel.paras} class="h-[300px] w-[300px] max-w-full rounded border border-gray-700 bg-white"></canvas>
+				</div>
+				<div class="text-xs text-gray-400">📄 {peekLabel.source}</div>
+			{/if}
+			<div class="text-sm {pk.status === 'confirmed' ? 'text-emerald-300' : 'font-bold text-amber-300'}">
+				{pk.status === 'confirmed' ? '✔ Potvrzeno' : `Návrh – shoda ${Math.round((pk.score ?? 0) * 100)} %`}
+			</div>
+			<div class="flex flex-wrap gap-2">
+				{#if pk.status === 'suggested'}
+					<form
+						method="POST"
+						action="?/confirm"
+						class="flex-1"
+						use:enhance={() =>
+							async ({ update }) => {
+								peek = null;
+								await update();
+							}}
+					>
+						<input type="hidden" name="products" value={pk.products.join(',')} />
+						<button class="w-full rounded-lg bg-emerald-700 px-4 py-2.5 font-black">✓ Ano, potvrdit</button>
+					</form>
+				{/if}
+				<button
+					class="flex-1 rounded-lg bg-gray-700 px-4 py-2.5 font-bold"
+					onclick={() => {
+						picking = { productId: pk.productId, name: pk.name, labelId: pk.labelId };
+						peek = null;
+					}}>Změnit popisek</button
+				>
+				<button class="rounded-lg bg-gray-800 px-4 py-2.5" onclick={() => (peek = null)}>Zavřít</button>
+			</div>
+		</div>
 	</div>
 {/if}
