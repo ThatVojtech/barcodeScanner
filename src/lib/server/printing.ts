@@ -13,9 +13,18 @@ import { orders, printJobs } from './db/schema';
 
 type AgentInfo = { printer: string | null; host: string | null; caps?: string | null; labelPrinter?: string | null; labelDpi?: number | null };
 // two agents: the labels one (Zebra + TJ45 on the warehouse PC) and the orders one (A4 printer on the office PC)
-let agentSeen: ({ at: Date } & AgentInfo) | null = null;
-let ordersAgent: ({ at: Date } & AgentInfo) | null = null;
-export const printAgentSeen = () => agentSeen;
+type Seen = { at: Date } & AgentInfo;
+// every labels agent by its PC (one could be installed on the wrong PC by mistake)
+const labelAgents = new Map<string, Seen>();
+let ordersAgent: Seen | null = null;
+const fresh = (a: Seen) => Date.now() - a.at.getTime() < 60_000;
+/** the labels agent shown in the admin: the one that has the printers (PC with the Zebra) */
+export const printAgentSeen = (): Seen | null => {
+	const all = [...labelAgents.values()].sort((a, b) => b.at.getTime() - a.at.getTime());
+	return all.find((a) => fresh(a) && (a.printer || a.labelPrinter)) ?? all.find((a) => a.printer || a.labelPrinter) ?? all[0] ?? null;
+};
+/** labels agents on PCs without the Zebra and the TJ45 – installed there by mistake, they get no jobs */
+export const strayLabelAgents = () => [...labelAgents.values()].filter((a) => fresh(a) && !a.printer && !a.labelPrinter).map((a) => a.host ?? '?');
 export const ordersAgentSeen = () => ordersAgent;
 const capsOf = (info: AgentInfo) => (info.caps ?? '').split(',').filter(Boolean);
 
@@ -56,7 +65,10 @@ export async function queueA4(title: string, p: { pages: string[]; orderIds: num
 }
 
 /** dpi of the label printer as the agent reported it (the picture is drawn for it) */
-export const labelPrinterDpi = () => (agentSeen?.labelDpi && agentSeen.labelDpi >= 150 && agentSeen.labelDpi <= 600 ? agentSeen.labelDpi : 203);
+export const labelPrinterDpi = () => {
+	const a = printAgentSeen();
+	return a?.labelDpi && a.labelDpi >= 150 && a.labelDpi <= 600 ? a.labelDpi : 203;
+};
 
 /** Next job for the agent. A job taken but not confirmed within 2 minutes is handed out again (max 3×). */
 export async function takeNextJob(info: AgentInfo) {
@@ -67,8 +79,10 @@ export async function takeNextJob(info: AgentInfo) {
 		ordersAgent = { at: new Date(), ...info };
 		kinds = ['a4'];
 	} else {
-		agentSeen = { at: new Date(), ...info };
-		kinds = caps.includes('png') ? ['zpl', 'png'] : ['zpl'];
+		labelAgents.set(info.host ?? '?', { at: new Date(), ...info });
+		// only what this PC can really print: Zebra labels need the Zebra, Czech labels the TJ45
+		kinds = [...(info.printer ? ['zpl'] : []), ...(caps.includes('png') && info.labelPrinter ? ['png'] : [])];
+		if (!kinds.length) return null;
 	}
 	const [job] = await db
 		.select()

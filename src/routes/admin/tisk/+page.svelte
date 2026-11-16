@@ -41,8 +41,15 @@
 	</div>
 	{#if msg?.error}<div class="rounded-lg bg-red-900/60 px-3 py-2 font-bold text-red-200">{msg.error}</div>{/if}
 	{#if form?.success}<div class="rounded-lg bg-emerald-900/60 px-3 py-2 font-bold text-emerald-200">{form.success}</div>{/if}
+	{#if data.printing.stray.length}
+		<div class="rounded-xl bg-red-900/70 px-3 py-2 text-sm font-bold text-red-100">
+			⚠ Na PC {data.printing.stray.join(', ')} běží pomocník pro <u>štítky</u>, ale není tam Zebra ani TJ45 – nic mu neposílám. Pokud je to PC s Brotherem pro
+			objednávky: Win+R → <span class="font-mono">shell:startup</span> → smaž <span class="font-mono">wms-tisk.cmd</span>, restartuj PC a nainstaluj pomocníka
+			z dolní sekce „Tiskárna objednávek“.
+		</div>
+	{/if}
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
-		<h2 class="text-lg font-black">Tiskový pomocník na skladovém PC</h2>
+		<h2 class="text-lg font-black">① Štítky – jen PC se Zebrou a TJ45 (DESKTOP-88J4OR9)</h2>
 		{#if data.printing.agent && data.printing.agent.ago < 30}
 			<p class="text-xs font-bold text-emerald-300">
 				✔ Tiskový pomocník běží na PC {data.printing.agent.host ?? ''} · Zebra: {data.printing.agent.printer || '⚠ nenalezena'}
@@ -95,7 +102,7 @@
 	</section>
 
 	<section class="flex flex-col gap-2 rounded-2xl bg-gray-900 p-4">
-		<h2 class="text-lg font-black">Tiskárna objednávek (A4 – Brother)</h2>
+		<h2 class="text-lg font-black">② Objednávky A4 – jen PC s tiskárnou Brother</h2>
 		{#if data.printing.ordersAgent && data.printing.ordersAgent.ago < 60}
 			<p class="text-xs font-bold text-emerald-300">
 				✔ Pomocník běží na PC {data.printing.ordersAgent.host ?? ''} · tiskárna: {data.printing.ordersAgent.printer || '⚠ Brother nenalezen'}
@@ -110,8 +117,8 @@
 			<span class="font-mono">install-wms-objednavky.cmd</span>. Pak tisknou objednávky čtečky (Vychystávání → 🖨) i admin bez okna tisku.
 		</p>
 		<div class="flex flex-wrap items-center gap-2">
-			<a class="btn bg-gray-700 px-3 py-1.5 text-xs" href="/admin/print-agent/wms-objednavky.ps1" download>1. Stáhnout wms-objednavky.ps1</a>
-			<a class="btn bg-gray-700 px-3 py-1.5 text-xs" href="/admin/print-agent/install-wms-objednavky.cmd" download>2. Stáhnout install-wms-objednavky.cmd</a>
+			<a class="btn bg-sky-700 px-3 py-1.5 text-xs" href="/admin/print-agent/wms-objednavky.ps1" download>1. Stáhnout wms-objednavky.ps1</a>
+			<a class="btn bg-sky-700 px-3 py-1.5 text-xs" href="/admin/print-agent/install-wms-objednavky.cmd" download>2. Stáhnout install-wms-objednavky.cmd</a>
 			<button class="btn bg-indigo-600 px-3 py-1.5 text-xs" onclick={testOrder}>Testovací objednávka</button>
 			{#if testMsg}<span class="text-xs">{testMsg}</span>{/if}
 		</div>
