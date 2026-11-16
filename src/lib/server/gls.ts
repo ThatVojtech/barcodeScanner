@@ -133,3 +133,53 @@ export async function deleteGlsParcel(parcelId: string) {
 	const errs = errorsText(r.DeleteLabelsErrorList);
 	if (errs) throw new Error(`GLS zásilku nezrušil: ${errs}`);
 }
+
+/** "/Date(1794768353447+0100)/" → Date */
+export const glsDate = (s: string | null | undefined) => {
+	const m = String(s ?? '').match(/\/Date\((-?\d+)/);
+	return m ? new Date(Number(m[1])) : null;
+};
+
+export type GlsListed = { number: string; reference: string; name: string; city: string; cod: number; printedAt: Date | null };
+
+/** All parcels printed in MyGLS in a period (max 7 days per call) – also those made outside the WMS */
+export async function glsParcelList(from: Date, to: Date): Promise<GlsListed[]> {
+	const d = (x: Date) => `/Date(${x.getTime()})/`;
+	const r = await call('GetParcelList', { PickupDateFrom: null, PickupDateTo: null, PrintDateFrom: d(from), PrintDateTo: d(to) });
+	const errs = errorsText(r.GetParcelListErrors);
+	if (errs) throw new Error(`GLS seznam zásilek: ${errs}`);
+	type Row = {
+		ParcelNumber: number;
+		ClientReference?: string;
+		Parcel?: { ClientReference?: string; DeliveryAddress?: { Name?: string; City?: string }; CODAmount?: number | null; PickupDate?: string };
+	};
+	return ((r.PrintDataInfoList ?? []) as Row[])
+		.filter((x) => x.ParcelNumber)
+		.map((x) => ({
+			number: String(x.ParcelNumber),
+			reference: String(x.ClientReference ?? x.Parcel?.ClientReference ?? '').trim(),
+			name: x.Parcel?.DeliveryAddress?.Name ?? '',
+			city: x.Parcel?.DeliveryAddress?.City ?? '',
+			cod: Number(x.Parcel?.CODAmount ?? 0) || 0,
+			printedAt: glsDate(x.Parcel?.PickupDate)
+		}));
+}
+
+export type TrackEvent = { at: string; code: string; text: string; place: string };
+
+/** Status history of one parcel, newest first (+ the order number it was made for) */
+export async function glsTracking(parcelNumber: string) {
+	const r = await call('GetParcelStatuses', { ParcelNumber: Number(parcelNumber), ReturnPOD: false, LanguageIsoCode: 'CS' });
+	const errs = errorsText(r.GetParcelStatusErrors);
+	if (errs) throw new Error(`GLS: ${errs}`);
+	type S = { StatusCode: string; StatusDescription: string; StatusDate: string; DepotCity: string | null; StatusInfo: string | null };
+	const events: TrackEvent[] = ((r.ParcelStatusList ?? []) as S[])
+		.map((s) => ({
+			at: glsDate(s.StatusDate)?.toISOString() ?? '',
+			code: String(Number(s.StatusCode)),
+			text: s.StatusDescription ?? '',
+			place: [s.DepotCity, /^\d{1,2}:\d\d-\d{1,2}:\d\d$/.test(s.StatusInfo ?? '') ? `čas ${s.StatusInfo}` : ''].filter(Boolean).join(' · ')
+		}))
+		.sort((a, b) => b.at.localeCompare(a.at));
+	return { reference: String(r.ClientReference ?? ''), events };
+}

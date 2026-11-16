@@ -236,6 +236,33 @@ export const shipments = pgTable('shipments', {
 	createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
+/** Parcels we follow for "kde je zásilka" – from WMS labels, the MyGLS list or typed in by hand; status cached */
+export const parcels = pgTable(
+	'parcels',
+	{
+		id: serial('id').primaryKey(),
+		/** GLS / PACKETA */
+		carrier: varchar('carrier', { length: 16 }).notNull(),
+		/** the number on the label (GLS 5045115063, Zásilkovna Z1234567890) */
+		number: varchar('number', { length: 32 }).notNull(),
+		orderNumber: varchar('order_number', { length: 64 }),
+		name: text('name').notNull().default(''),
+		city: text('city').notNull().default(''),
+		cod: real('cod').notNull().default(0),
+		/** wms / gls-list / manual */
+		source: varchar('source', { length: 12 }).notNull(),
+		stage: varchar('stage', { length: 12 }).notNull().default('label'),
+		statusText: text('status_text'),
+		statusAt: timestamp('status_at'),
+		storedUntil: varchar('stored_until', { length: 16 }),
+		history: jsonb('history').$type<{ at: string; code: string; text: string; place: string }[]>(),
+		error: text('error'),
+		checkedAt: timestamp('checked_at'),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [uniqueIndex('parcels_number_idx').on(t.carrier, t.number), index('parcels_order_idx').on(t.orderNumber)]
+);
+
 /** Czech product labels (popisky) imported from the Word files – text only, drawn by the browser */
 export const labels = pgTable('labels', {
 	id: serial('id').primaryKey(),

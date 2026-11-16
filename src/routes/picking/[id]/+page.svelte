@@ -6,6 +6,7 @@
 	import OrderShipping from '$lib/components/OrderShipping.svelte';
 	import { carrierOf } from '$lib/carrier';
 	import LabelPrint from '$lib/components/LabelPrint.svelte';
+	import DeliveryDetail from '$lib/components/DeliveryDetail.svelte';
 	import { goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, buzz, error } from '$lib/feedback.svelte';
@@ -46,6 +47,8 @@
 	let contactOpen = $state(false);
 	let shipOpen = $state(false);
 	let labelsOpen = $state(false);
+	let printOpen = $state(false);
+	let trackOpen = $state(false);
 	const carrier = $derived(carrierOf((order.extraLines ?? []).map((l) => l.text)));
 	let shipCount = $state(data.shipmentCount);
 
@@ -236,7 +239,7 @@
 
 	useBarcodeScanner({
 		onScan: (c) => !busy && !locked && scan(c),
-		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen && !labelsOpen,
+		enabled: () => !learning && !countPrompt && !cardOpen && !qtyItem && !shortConfirm && !contactOpen && !shipOpen && !locOpen && !labelsOpen && !printOpen && !trackOpen,
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
@@ -266,54 +269,7 @@
 					</span>
 				{/if}
 			</div>
-			<button type="button" class="block max-w-full truncate text-left text-xs text-sky-300 underline decoration-dotted" onclick={() => (contactOpen = true)}>
-				👤 {order.customerName}
-			</button>
-			{#if activeItems.length}
-				<div class="mt-0.5 flex flex-wrap gap-1">
-					<button
-						class="rounded px-2 py-0.5 text-[11px] font-black {data.labelCount ? 'bg-amber-500 text-black' : 'bg-gray-800 text-gray-300'}"
-						onclick={() => (labelsOpen = true)}>🏷 Popisky{data.labelCount ? ` (${data.labelCount})` : ''}</button
-					>
-					{#if carrier.kind === 'pickup'}
-						<span class="rounded bg-gray-800 px-2 py-0.5 text-[11px] font-black text-gray-200">🏪 Osobní odběr – bez štítku</span>
-					{:else if data.glsEnabled || data.packetaEnabled}
-						<button
-							class="rounded px-2 py-0.5 text-[11px] font-black {shipCount
-								? 'bg-emerald-900/70 text-emerald-200'
-								: carrier.kind === 'packeta'
-									? 'bg-red-700 text-white'
-									: carrier.kind === 'gls'
-										? 'bg-sky-700 text-white'
-										: 'bg-gray-700 text-white'}"
-							onclick={() => (shipOpen = true)}
-							>{carrier.kind === 'packeta'
-								? shipCount
-									? '📦 Zásilkovna ✔'
-									: '📦 Štítek Zásilkovna'
-								: carrier.kind === 'gls'
-									? shipCount
-										? '🚚 Zásilka GLS ✔'
-										: '🚚 Štítek GLS'
-									: shipCount
-										? '🚚 Zásilka ✔'
-										: '🚚 Doprava'}</button
-						>
-					{/if}
-					{#if !data.cardEnabled}
-						<!-- no card terminal -->
-					{:else if cardPaid}
-						<button
-							class="rounded bg-emerald-900/70 px-1.5 py-0.5 text-[11px] font-bold text-emerald-200"
-							onclick={() => (cardOpen = true)}>💳 Zaplaceno kartou {cardPaid.amount} Kč</button
-						>
-					{:else}
-						<button class="rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-black text-white" onclick={() => (cardOpen = true)}
-							>💳 Platba kartou na terminálu</button
-						>
-					{/if}
-				</div>
-			{/if}
+			<div class="truncate text-xs text-gray-300">👤 {order.customerName}</div>
 			{#if order.extraLines?.length}
 				<div class="mt-0.5 flex flex-wrap gap-1">
 					{#each order.extraLines as l (l.id)}
@@ -326,6 +282,37 @@
 				</div>
 			{/if}
 		</div>
+	</div>
+
+	<!-- big buttons: each opens its own choices -->
+	<div class="grid gap-1.5 {data.cardEnabled ? 'grid-cols-4' : 'grid-cols-3'}">
+		<button class="flex flex-col items-center justify-center rounded-xl bg-violet-700 px-1 py-2 active:scale-95" onclick={() => (printOpen = true)}>
+			<span class="text-2xl leading-none">🖨</span>
+			<span class="text-sm font-black">Tisk</span>
+			<span class="text-[10px] leading-tight text-violet-200">{shipCount ? 'štítek ✔' : carrier.kind === 'pickup' ? 'popisky' : 'štítek · popisky'}</span>
+		</button>
+		<button
+			class="flex flex-col items-center justify-center rounded-xl px-1 py-2 active:scale-95 {carrier.kind === 'packeta' ? 'bg-red-700' : carrier.kind === 'gls' ? 'bg-sky-700' : 'bg-gray-700'}"
+			onclick={() => (trackOpen = true)}
+		>
+			<span class="text-2xl leading-none">{carrier.kind === 'packeta' ? '📦' : carrier.kind === 'pickup' ? '🏪' : '🚚'}</span>
+			<span class="text-sm font-black">Zásilka</span>
+			<span class="max-w-full truncate text-[10px] leading-tight text-white/80"
+				>{carrier.kind === 'packeta' ? 'Zásilkovna' : carrier.kind === 'gls' ? 'GLS' : carrier.kind === 'pickup' ? 'osobní odběr' : 'kde je?'}</span
+			>
+		</button>
+		<button class="flex flex-col items-center justify-center rounded-xl bg-gray-700 px-1 py-2 active:scale-95" onclick={() => (contactOpen = true)}>
+			<span class="text-2xl leading-none">👤</span>
+			<span class="text-sm font-black">Zákazník</span>
+			<span class="text-[10px] leading-tight text-gray-300">kontakt</span>
+		</button>
+		{#if data.cardEnabled}
+			<button class="flex flex-col items-center justify-center rounded-xl px-1 py-2 active:scale-95 {cardPaid ? 'bg-emerald-800' : 'bg-indigo-700'}" onclick={() => (cardOpen = true)}>
+				<span class="text-2xl leading-none">💳</span>
+				<span class="text-sm font-black">Platba</span>
+				<span class="text-[10px] leading-tight text-white/80">{cardPaid ? `zaplaceno ${cardPaid.amount} Kč` : 'kartou'}</span>
+			</button>
+		{/if}
 	</div>
 
 	{#if lastMsg}
@@ -368,7 +355,7 @@
 
 					<button
 						type="button"
-						class="rounded-lg px-1.5 py-1 text-base font-black whitespace-nowrap {locked ? '' : 'bg-black/30 active:bg-black/60'}"
+						class="rounded-lg px-2 py-2 text-lg font-black whitespace-nowrap {locked ? '' : 'bg-black/30 active:bg-black/60'}"
 						title="Změnit počet"
 						disabled={locked}
 						onclick={() => openQty(it)}
@@ -380,7 +367,7 @@
 						{#if !full}
 							<button
 								type="button"
-								class="rounded-lg bg-emerald-600 px-2 py-1.5 text-xs font-black text-white active:scale-95"
+								class="rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-black text-white active:scale-95"
 								title="Zakliknout celý počet jako vychystaný"
 								onclick={() => fillWholeLine(it.id, it.product.name, it.requestedQty)}
 							>
@@ -389,7 +376,7 @@
 						{/if}
 						<button
 							type="button"
-							class="rounded-lg px-2 py-1.5 text-sm font-black transition {menuOpen
+							class="rounded-lg px-3.5 py-2 text-xl leading-none font-black transition {menuOpen
 								? 'bg-amber-500 text-black'
 								: 'bg-black/40 text-gray-300'}"
 							title="Možnosti položky (zaměnit / odstranit)"
@@ -406,7 +393,7 @@
 						<div class="flex flex-wrap gap-1.5">
 							<button
 								type="button"
-								class="flex flex-1 items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition {swapOpen
+								class="flex flex-1 items-center justify-center gap-1 rounded-lg px-3 py-3 text-sm font-bold transition {swapOpen
 									? 'bg-amber-500 text-black'
 									: 'bg-blue-700 text-white'}"
 								onclick={() => openSwapMode(it.id)}
@@ -416,7 +403,7 @@
 
 							<button
 								type="button"
-								class="flex items-center justify-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1.5 text-xs font-bold text-white"
+								class="flex items-center justify-center gap-1 rounded-lg bg-rose-700 px-3 py-3 text-sm font-bold text-white"
 								onclick={() => removeLine(it.id, it.product.name)}
 							>
 								🗑 Odstranit
@@ -425,7 +412,7 @@
 							{#if it.originalProduct}
 								<button
 									type="button"
-									class="rounded-lg bg-gray-700 px-2.5 py-1.5 text-xs font-bold text-gray-200"
+									class="rounded-lg bg-gray-700 px-3 py-3 text-sm font-bold text-gray-200"
 									onclick={() => revertSwapLine(it.id)}
 								>
 									↶ Původní ({it.originalProduct.code})
@@ -434,7 +421,7 @@
 
 							<button
 								type="button"
-								class="rounded-lg bg-gray-700 px-2.5 py-1.5 text-xs font-bold text-white"
+								class="rounded-lg bg-gray-700 px-3 py-3 text-sm font-bold text-white"
 								onclick={() => openQty(it)}
 							>
 								✎ Počet ({it.pickedQty}/{it.requestedQty})
@@ -443,7 +430,7 @@
 							{#if it.pickedQty > 0}
 								<button
 									type="button"
-									class="rounded-lg bg-gray-800 px-2.5 py-1.5 text-xs font-bold text-gray-300"
+									class="rounded-lg bg-gray-800 px-3 py-3 text-sm font-bold text-gray-300"
 									onclick={() => post({ resetItemId: it.id })}
 								>
 									↺ Vynulovat (0/{it.requestedQty})
@@ -541,6 +528,55 @@
 	</form>
 {/if}
 
+{#if printOpen}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="fixed inset-0 z-30 flex flex-col justify-end bg-black/70" onclick={() => (printOpen = false)}>
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="flex flex-col gap-2 rounded-t-2xl bg-gray-900 p-3 pb-4" onclick={(e) => e.stopPropagation()}>
+			<div class="text-lg font-black">🖨 Tisk · {order.orderNumber}</div>
+			{#if carrier.kind === 'pickup'}
+				<div class="rounded-xl bg-gray-800 px-4 py-4 text-base font-black text-gray-300">🏪 Osobní odběr – štítek dopravce se netiskne</div>
+			{:else if data.glsEnabled || data.packetaEnabled}
+				<button
+					class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {shipCount
+						? 'bg-emerald-800'
+						: carrier.kind === 'packeta'
+							? 'bg-red-700'
+							: carrier.kind === 'gls'
+								? 'bg-sky-700'
+								: 'bg-gray-700'}"
+					onclick={() => {
+						printOpen = false;
+						shipOpen = true;
+					}}
+				>
+					<span class="text-3xl">{carrier.kind === 'packeta' ? '📦' : '🚚'}</span>
+					<span class="flex-1"
+						>{carrier.kind === 'packeta' ? 'Štítek Zásilkovna' : carrier.kind === 'gls' ? 'Štítek GLS' : 'Štítek dopravce'}
+						<span class="block text-xs font-bold opacity-80">{shipCount ? '✔ hotový – vytisknout znovu / zrušit' : 'vytvořit zásilku a vytisknout'}</span></span
+					>
+				</button>
+			{/if}
+			<button
+				class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {data.labelCount ? 'bg-amber-500 text-black' : 'bg-gray-700'}"
+				onclick={() => {
+					printOpen = false;
+					labelsOpen = true;
+				}}
+			>
+				<span class="text-3xl">🏷</span>
+				<span class="flex-1"
+					>České popisky
+					<span class="block text-xs font-bold opacity-80">{data.labelCount ? `${data.labelCount} produktů má popisek` : 'vybrat / přiřadit popisek'}</span></span
+				>
+			</button>
+			<button class="rounded-xl bg-gray-800 py-3.5 text-base font-black" onclick={() => (printOpen = false)}>Zavřít</button>
+		</div>
+	</div>
+{/if}
+{#if trackOpen}
+	<DeliveryDetail order={order.orderNumber} onclose={() => (trackOpen = false)} />
+{/if}
 {#if labelsOpen}
 	<LabelPrint orderId={order.id} orderNumber={order.orderNumber} onclose={() => (labelsOpen = false)} />
 {/if}

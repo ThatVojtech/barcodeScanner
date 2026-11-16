@@ -157,3 +157,26 @@ export async function labelZpl(packetId: string): Promise<string> {
 export async function cancelPacket(packetId: string) {
 	await call('cancelPacket', { packetId });
 }
+
+/** "Z 123 4567 890" / "Z1234567890" / "1234567890" → packet id "1234567890" */
+export const packetIdOf = (s: string) => s.replace(/\s/g, '').replace(/^Z/i, '');
+
+/** Status history (newest first) and the current state incl. how long it waits at the pick-up point */
+export async function packetTracking(packetId: string) {
+	const [hist, cur] = await Promise.all([call('packetTracking', { packetId }), call('packetStatus', { packetId })]);
+	const events = [...hist.matchAll(/<record>([\s\S]*?)<\/record>/g)]
+		.map((m) => ({
+			at: (() => {
+				const t = tag(m[1], 'dateTime') ?? '';
+				const d = new Date(t);
+				return isNaN(d.getTime()) ? t : d.toISOString();
+			})(),
+			code: tag(m[1], 'statusCode') ?? '',
+			text: dec(tag(m[1], 'statusText') ?? tag(m[1], 'codeText') ?? ''),
+			place: ''
+		}))
+		.sort((a, b) => b.at.localeCompare(a.at));
+	const code = tag(cur, 'statusCode') ?? events[0]?.code ?? '';
+	if (!events.length && code) events.push({ at: new Date().toISOString(), code, text: dec(tag(cur, 'statusText') ?? tag(cur, 'codeText') ?? ''), place: '' });
+	return { events, storedUntil: tag(cur, 'storedUntil') ?? null, returning: tag(cur, 'isReturning') === 'true', carrierName: dec(tag(cur, 'carrierName') ?? '') };
+}

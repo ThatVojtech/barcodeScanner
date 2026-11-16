@@ -157,6 +157,26 @@ const initPromise = pglite
 		ALTER TABLE work_shifts ADD COLUMN IF NOT EXISTS login_at timestamp;
 		CREATE INDEX IF NOT EXISTS work_shifts_start_idx ON work_shifts (start_at);
 		CREATE INDEX IF NOT EXISTS work_shifts_open_idx ON work_shifts (operator_id) WHERE end_at IS NULL;
+		CREATE TABLE IF NOT EXISTS parcels (
+			id serial PRIMARY KEY,
+			carrier varchar(16) NOT NULL,
+			number varchar(32) NOT NULL,
+			order_number varchar(64),
+			name text NOT NULL DEFAULT '',
+			city text NOT NULL DEFAULT '',
+			cod real NOT NULL DEFAULT 0,
+			source varchar(12) NOT NULL,
+			stage varchar(12) NOT NULL DEFAULT 'label',
+			status_text text,
+			status_at timestamp,
+			stored_until varchar(16),
+			history jsonb,
+			error text,
+			checked_at timestamp,
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS parcels_number_idx ON parcels (carrier, number);
+		CREATE INDEX IF NOT EXISTS parcels_order_idx ON parcels (order_number);
 		CREATE TABLE IF NOT EXISTS labels (
 			id serial PRIMARY KEY,
 			source text NOT NULL UNIQUE,

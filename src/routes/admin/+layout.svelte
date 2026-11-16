@@ -20,7 +20,8 @@
 			items: [
 				{ href: '/admin/popisky', icon: '🏷', label: 'České popisky', badge: () => (data.nav?.labelsToReview ? String(data.nav.labelsToReview) : null), tone: () => 'bg-amber-600 text-black' },
 				{ href: '/admin/tisk', icon: '🖨', label: 'Tiskárny', badge: () => (data.nav && !data.nav.printerOk ? '!' : null), tone: () => 'bg-red-600' },
-				{ href: '/admin/sklad', icon: '📍', label: 'Sklad a ceny' }
+				{ href: '/admin/sklad', icon: '📍', label: 'Sklad a ceny' },
+				{ href: '/zasilky', icon: '📞', label: 'Kde je zásilka?' }
 			]
 		},
 		{
