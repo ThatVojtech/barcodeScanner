@@ -8,7 +8,7 @@ import { createBackup } from '$lib/server/backup';
 import { getCatalogStatus, runCatalogSync } from '$lib/server/catalog';
 import { queueZpl, reprintJob, testLabelZpl } from '$lib/server/printing';
 import { contactCount } from '$lib/server/contacts';
-import { syncOpenOrdersFromPohoda } from '$lib/server/pohoda';
+import { syncOrdersNow } from '$lib/server/orderSync';
 import {
 	refreshCardPayment,
 	reverseCardPayment,
@@ -150,7 +150,7 @@ export const adminActions = {
 	},
 	contactsSync: async () => {
 		try {
-			const r = await syncOpenOrdersFromPohoda();
+			const r = await syncOrdersNow();
 			return { success: `Staženo ${r.received} objednávek z Pohody – kontakty: ${await contactCount()}` };
 		} catch (e) {
 			return fail(502, { error: 'Pohoda: ' + (e as Error).message });

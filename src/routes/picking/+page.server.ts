@@ -1,6 +1,7 @@
 import { ne, desc } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { orders } from '$lib/server/db/schema';
+import { lastOrderSync, orderSyncMinutes } from '$lib/server/orderSync';
 
 export const load = async () => ({
 	orders: await db.query.orders.findMany({
@@ -8,5 +9,7 @@ export const load = async () => ({
 		orderBy: desc(orders.id),
 		with: { items: true },
 		limit: 100
-	})
+	}),
+	lastSync: lastOrderSync(),
+	syncMinutes: orderSyncMinutes()
 });

@@ -4,12 +4,14 @@ import { logError } from '$lib/server/errorlog';
 import { ADMIN_COOKIE, OPERATOR_COOKIE, getSession, purgeExpiredSessions } from '$lib/server/auth';
 
 import { startBackupSchedule } from '$lib/server/backup';
+import { startOrderSyncSchedule } from '$lib/server/orderSync';
 import { startCatalogSchedule } from '$lib/server/catalog';
 import { startGymCards } from '$lib/server/gym/cards';
 import { DEVICE_COOKIE, getDevice } from '$lib/server/devices';
 import { handleDav } from '$lib/server/carddav';
 
 startBackupSchedule();
+startOrderSyncSchedule();
 startCatalogSchedule();
 startGymCards();
 let lastPurge = 0;

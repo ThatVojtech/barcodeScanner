@@ -722,8 +722,19 @@ export async function syncOpenOrdersFromPohoda(cachedRawXml?: string) {
 					}
 				})
 				.returning({ id: orders.id });
-			await tx.delete(orderItems).where(eq(orderItems.orderId, ord.id));
-			await tx.insert(orderItems).values(items.map((i) => ({ ...i, orderId: ord.id })));
+			// unchanged lines are kept as they are: a picker may have the order open right now
+			// (the automatic pull runs every few minutes), and its buttons point at these rows
+			const sig = (l: { productId: number; requestedQty: number; pohodaItemId: number | null; priceVat: number | null; payVat: boolean | null }) =>
+				`${l.pohodaItemId}|${l.productId}|${l.requestedQty}|${l.priceVat ?? ''}|${l.payVat ?? ''}`;
+			const old = isNew ? [] : await tx.select().from(orderItems).where(eq(orderItems.orderId, ord.id));
+			const same =
+				old.length === items.length &&
+				old.every((o) => !o.removed && !o.originalProductId) &&
+				old.map(sig).sort().join(';') === items.map(sig).sort().join(';');
+			if (!same) {
+				await tx.delete(orderItems).where(eq(orderItems.orderId, ord.id));
+				await tx.insert(orderItems).values(items.map((i) => ({ ...i, orderId: ord.id })));
+			}
 		});
 		stats.imported++;
 		if (isNew) {

@@ -45,6 +45,17 @@
 			});
 	});
 
+	// the list reloads by itself every minute (the server pulls Pohoda every few minutes)
+	$effect(() => {
+		const t = setInterval(() => {
+			if (!syncing && contactOrderId === null && document.visibilityState === 'visible') invalidateAll();
+		}, 60_000);
+		return () => clearInterval(t);
+	});
+	const syncTime = $derived(
+		data.lastSync ? new Date(data.lastSync.at).toLocaleTimeString('cs-CZ', { timeZone: 'Europe/Prague', hour: '2-digit', minute: '2-digit' }) : null
+	);
+
 	async function sync() {
 		syncing = true;
 		const r = await (await fetch('/api/pohoda/sync-orders', { method: 'POST' })).json();
@@ -75,8 +86,15 @@
 	<div class="flex flex-col gap-1.5 border-b border-gray-800 bg-gray-950 p-2">
 		<div class="flex items-center gap-2">
 			<a href="/" class="rounded-lg bg-gray-800 px-2.5 py-1 text-sm font-black">←</a>
-			<h1 class="flex-1 text-base font-black">Vychystávání</h1>
-			<button class="rounded-lg bg-purple-700 px-2.5 py-1 text-xs font-bold" disabled={syncing} onclick={sync}>
+			<div class="min-w-0 flex-1">
+				<h1 class="text-base leading-tight font-black">Vychystávání</h1>
+				<div class="truncate text-[10px] {data.lastSync && !data.lastSync.ok ? 'font-bold text-red-300' : 'text-gray-500'}">
+					{#if !data.lastSync}stahuje se samo každých {data.syncMinutes} min
+					{:else if data.lastSync.ok}🔄 staženo {syncTime} · samo každých {data.syncMinutes} min
+					{:else}⚠ {syncTime} Pohoda neodpověděla – zkus ⟳{/if}
+				</div>
+			</div>
+			<button class="rounded-lg bg-purple-700 px-3 py-2 text-sm font-bold" disabled={syncing} onclick={sync}>
 				{syncing ? '…' : '⟳ Pohoda'}
 			</button>
 		</div>
