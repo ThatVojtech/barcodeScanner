@@ -17,6 +17,7 @@
 	// -> finished, výdejka waiting in the queue (2)
 	const needsFinish = (o: (typeof data.orders)[number]) => o.status === 'PICKED' && !o.completedAt;
 	function sortRank(o: (typeof data.orders)[number]): number {
+		if (o.status === 'SYNCED_TO_POHODA') return 3;
 		if (needsFinish(o)) return -1;
 		if (o.status === 'PICKED') return 2;
 		if (o.status === 'PICKING' || o.shoptetStatus === 'Vyřizuje se') return 1;
@@ -28,8 +29,9 @@
 	const b2cOrders = $derived(data.orders.filter((o) => !o.isB2b));
 
 	const visibleOrders = $derived.by(() => {
-		const base = tab === 'b2b' ? b2bOrders : b2cOrders;
 		const q = search.trim().toLowerCase();
+		// while searching, finished orders (both B2B and B2C) are shown too – at the end
+		const base = [...(tab === 'b2b' ? b2bOrders : b2cOrders), ...(q ? data.done : [])];
 		return base
 			.filter((o) => {
 				if (onlyPaidOrCod && !payState(o).ready) return false;
@@ -76,7 +78,7 @@
 	useBarcodeScanner({
 		onScan: (code) => {
 			const c = code.trim();
-			const match = data.orders.find((o) => o.orderNumber === c);
+			const match = data.orders.find((o) => o.orderNumber === c) ?? data.done.find((o) => o.orderNumber === c);
 			if (match) goto(`/picking/${match.id}`);
 			else if (/^\d{6}(\d{2})?$/.test(c)) error(`Objednávka ${c} není mezi otevřenými – už je vyřízená, nebo ještě nedorazila z Pohody (zkus ⟳ Pohoda)`);
 			else error('Tohle není číslo objednávky – vyber objednávku ze seznamu');
@@ -139,7 +141,7 @@
 		<div class="flex gap-1.5">
 			<input
 				class="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-2 text-sm text-white placeholder-gray-500"
-				placeholder="Hledat č. obj., firmu, IČO…"
+				placeholder="Hledat č. obj., jméno, IČO… (i vyřízené)"
 				bind:value={search}
 			/>
 			<button
@@ -193,7 +195,11 @@
 
 					<!-- Status & Payment badges from Shoptet intNote / Pohoda -->
 					<div class="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
-						{#if unfinished}
+						{#if o.status === 'SYNCED_TO_POHODA'}
+							<span class="rounded bg-gray-700 px-1.5 py-0.5 font-bold text-gray-200">
+								✔ Vyřízená – výdejka v Pohodě
+							</span>
+						{:else if unfinished}
 							<span class="rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-black text-black">
 								✋ Napípáno – otevři a stiskni Dokončit
 							</span>
@@ -241,6 +247,7 @@
 		{:else}
 			<div class="p-6 text-center text-xs text-gray-500">
 				Žádné objednávky v této kategorii.
+				{#if !search.trim()}<div class="mt-1">Vyřízenou objednávku najdeš vyhledáním (číslo nebo jméno) nebo pípnutím.</div>{/if}
 			</div>
 		{/each}
 	</div>
