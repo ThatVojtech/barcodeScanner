@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ProductName from '$lib/components/ProductName.svelte';
 	/**
 	 * Warehouse map. Scan a position QR (or tap the map) -> it lights up and its products are listed.
 	 * "Nahrávat produkty sem" = loading mode: every scanned product is put on that position
@@ -286,7 +287,7 @@
 					{#each session as d (d.n)}
 						<div class="flex items-center gap-1.5 border-t border-gray-800 py-1 text-xs first:border-t-0">
 							<span class="w-5 shrink-0 text-center">{d.what === 'new' ? '✅' : d.what === 'moved' ? '↔' : '✔'}</span>
-							<span class="min-w-0 flex-1 truncate font-bold">{d.name}</span>
+							<span class="min-w-0 flex-1 font-bold break-words">{d.name}</span>
 							<span class="shrink-0 text-[10px] text-gray-400"
 								>{d.unit === 'krabice' ? '📦' : '🧴'} {d.what === 'new' ? 'přidáno' : d.what === 'moved' ? `z ${d.from}` : 'už tu bylo'}</span
 							>
@@ -305,8 +306,8 @@
 						class="min-w-0 flex-1 text-left"
 						onclick={() => (detail = { product: { id: it.productId, code: it.code, name: it.name }, unit: it.unit })}
 					>
-						<div class="truncate text-xs font-bold">{it.name}</div>
-						<div class="text-[10px] text-gray-400">
+						<ProductName name={it.name} code={it.code} />
+						<div class="mt-0.5 text-[10px] text-gray-400">
 							<span class="font-mono">{it.code}</span> · {it.unit === 'krabice' ? `📦 krabice${it.pack > 1 ? ` po ${it.pack} ks` : ''}` : '🧴 kusy'}
 						</div>
 					</button>

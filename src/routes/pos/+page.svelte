@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ProductName from '$lib/components/ProductName.svelte';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
@@ -887,14 +888,24 @@
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
-				class="flex items-center gap-1.5 rounded-lg border px-2 py-1.5 {isSelected
+				class="flex flex-col gap-1 rounded-lg border px-2 py-1.5 {isSelected
 					? 'border-blue-500/60 bg-gray-900'
 					: 'border-gray-800/80 bg-gray-900/60'}"
 				onclick={() => ((selectedCode = item.code), openInfo(item))}
 			>
-				<div class="min-w-0 flex-1">
-					<div class="truncate text-xs font-bold text-white">{item.full_name}</div>
-					<div class="flex items-center gap-1.5 text-[10px] text-gray-400">
+				<!-- picture + whole name + flavour big (the whole width – to check it's the right product) -->
+				<div class="flex items-start gap-1">
+					<ProductName name={item.full_name} code={item.code} thumb={item.thumbnail} />
+					<button
+						type="button"
+						class="rounded px-1.5 py-1 text-base leading-none text-gray-500 hover:bg-gray-800 hover:text-white"
+						onclick={(e) => (e.stopPropagation(), openItemMenu(item))}
+					>
+						⋯
+					</button>
+				</div>
+				<div class="flex items-center gap-1.5">
+					<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[10px] text-gray-400">
 						<span class="font-mono">{item.code}</span>
 						<span>· {fmt(uPrice)}/ks</span>
 						{#if noCost(item)}
@@ -919,27 +930,26 @@
 							</button>
 						{/if}
 					</div>
-				</div>
 
 				<!-- Compact qty controls -->
 				<div class="flex items-center gap-0.5">
 					<button
 						type="button"
-						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black active:bg-gray-700"
+						class="flex h-9 w-9 items-center justify-center rounded-lg bg-gray-800 text-base font-black active:bg-gray-700"
 						onclick={(e) => (e.stopPropagation(), changeQty(item.code, -1))}
 					>
 						−
 					</button>
 					<button
 						type="button"
-						class="min-w-7 rounded bg-black/50 px-1 py-1 text-center text-xs font-black text-white"
+						class="min-w-9 rounded-lg bg-black/50 px-1 py-2 text-center text-sm font-black text-white"
 						onclick={(e) => (e.stopPropagation(), openQtyModal(item.code))}
 					>
 						{item.qty}
 					</button>
 					<button
 						type="button"
-						class="flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-sm font-black active:bg-gray-700"
+						class="flex h-9 w-9 items-center justify-center rounded-lg bg-gray-800 text-base font-black active:bg-gray-700"
 						onclick={(e) => (e.stopPropagation(), changeQty(item.code, 1))}
 					>
 						+
@@ -954,14 +964,7 @@
 					{/if}
 				</div>
 
-				<!-- Discreet 3-dots button -->
-				<button
-					type="button"
-					class="rounded px-1.5 py-1 text-base leading-none text-gray-500 hover:bg-gray-800 hover:text-white"
-					onclick={(e) => (e.stopPropagation(), openItemMenu(item))}
-				>
-					⋯
-				</button>
+				</div>
 			</div>
 		{:else}
 			<div class="flex flex-1 flex-col items-center justify-center gap-2 text-center text-gray-500">
@@ -1045,7 +1048,7 @@
 		<div class="flex max-h-[92dvh] flex-col gap-2 overflow-auto rounded-xl border border-gray-700 bg-gray-900 p-2.5">
 			<div class="flex items-start justify-between gap-2">
 				<div class="min-w-0">
-					<div class="truncate text-sm font-black text-white">{menuItem.full_name}</div>
+					<div class="text-sm font-black break-words text-white">{menuItem.full_name}</div>
 					<div class="text-[11px] text-gray-400">
 						{menuItem.code} · EAN {menuItem.barcode} · DPH {menuItem.vat_rate} %
 						{#if menuItem.stock_qty !== null}· sklad {menuItem.stock_qty} ks{/if}
@@ -1197,7 +1200,7 @@
 			<div class="max-h-60 overflow-auto rounded-xl border border-gray-800 bg-gray-900/60 p-2 text-xs text-gray-300">
 				{#each cart as it}
 					<div class="flex justify-between py-0.5">
-						<span class="truncate pr-2">{it.qty}× {it.full_name}</span>
+						<span class="pr-2 break-words">{it.qty}× {it.full_name}</span>
 						<span class="font-bold whitespace-nowrap">{fmtRound(unitPrice(it, tier) * it.qty)} Kč</span>
 					</div>
 				{/each}
@@ -1406,7 +1409,7 @@
 			<div class="max-h-48 overflow-auto rounded-xl border border-gray-800 bg-gray-900/60 p-2 text-left text-xs text-gray-300">
 				{#each cart as it}
 					<div class="flex justify-between py-0.5">
-						<span class="truncate pr-2">{it.qty}× {it.full_name}</span>
+						<span class="pr-2 break-words">{it.qty}× {it.full_name}</span>
 						<span class="font-bold whitespace-nowrap">{fmtRound(unitPrice(it, tier) * it.qty)} Kč</span>
 					</div>
 				{/each}
