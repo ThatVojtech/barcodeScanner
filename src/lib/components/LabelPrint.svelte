@@ -17,6 +17,44 @@
 	let busy = $state(false);
 	let show = $state<number | null>(null);
 	let without = $state<{ productId: number; name: string; qty: number }[]>([]);
+	/** printing of this order's labels (last hour) – shown so nobody taps Tisknout again while the printer works */
+	type St = { jobs: number; waiting: number; printing: number; done: number; failed: number; cancelled: number; lastAt: string | null };
+	let st = $state<St | null>(null);
+	/** the server said "already printing / printed" – ask before printing again */
+	let repeat = $state<string | null>(null);
+	let againArmed = $state(false);
+	const left = $derived(st ? st.waiting + st.printing : 0);
+	async function loadStatus() {
+		try {
+			const r = await (await fetch(`/api/labels/print?order=${encodeURIComponent(orderNumber)}`)).json();
+			if (r.ok) st = r;
+		} catch {}
+	}
+	loadStatus();
+	$effect(() => {
+		if (!left) return;
+		const t = setInterval(loadStatus, 2000);
+		return () => clearInterval(t);
+	});
+	async function cancelRest() {
+		busy = true;
+		try {
+			const r = await (
+				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'cancel', order: orderNumber }) })
+			).json();
+			if (r.ok) {
+				st = r;
+				repeat = null;
+				ok();
+				msg = r.cancelled ? `✔ Zastaveno – zbytek popisků se tisknout nebude${r.printing ? ' (ten, co je zrovna v tiskárně, ještě doběhne)' : ''}` : '✔ Už nebylo co zastavit';
+			} else error(r.error);
+		} catch (e) {
+			error('Chyba spojení: ' + (e as Error).message);
+		} finally {
+			busy = false;
+		}
+	}
+
 	/** product whose label is being changed / chosen */
 	let picking = $state<{ productId: number; name: string; labelId: number | null } | null>(null);
 
@@ -45,10 +83,11 @@
 		if (size) renderLabel(canvas, paras, size);
 	}
 
-	async function print() {
-		if (!size || !chosen.length) return;
+	async function print(again = false) {
+		if (!size || !chosen.length || busy) return;
 		busy = true;
 		msg = '';
+		againArmed = false;
 		try {
 			// one picture per label; the same label for several flavours is printed once with the sum of pieces
 			const byLabel = new Map<number, { labelId: number; copies: number; paras: LabelPara[] }>();
@@ -60,8 +99,15 @@
 			const sz = size;
 			const payload = [...byLabel.values()].map((x) => ({ labelId: x.labelId, copies: x.copies, png: labelPng(x.paras, sz).png }));
 			const r = await (
-				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: payload, order: orderNumber }) })
+				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: payload, order: orderNumber, again }) })
 			).json();
+			if (r.repeat) {
+				repeat = r.error;
+				st = r;
+				error(r.error);
+				return;
+			}
+			repeat = null;
 			if (!r.ok) {
 				msg = r.error;
 				error(r.error);
@@ -69,6 +115,7 @@
 			}
 			ok();
 			msg = `✔ ${r.copies} ks popisků posláno na tiskárnu TJ45`;
+			await loadStatus();
 		} catch (e) {
 			msg = 'Chyba spojení: ' + (e as Error).message;
 			error(msg);
@@ -140,10 +187,34 @@
 			{/each}
 		{/if}
 
+		{#if st && st.jobs && (left || st.done)}
+			<div class="rounded-lg p-2 text-sm font-bold {left ? 'bg-sky-900/70 text-sky-100' : 'bg-emerald-900/50 text-emerald-200'}">
+				{#if left}
+					🖨 Tiskne se: hotovo {st.done} ks, zbývá {left} ks
+					<div class="text-[11px] font-normal">Tiskárna popisky tiskne postupně – <b>nemačkej Tisknout znovu</b>, vytiskly by se dvakrát.</div>
+					<button class="mt-1.5 w-full rounded-lg bg-red-700 py-2.5 text-sm font-black" disabled={busy} onclick={cancelRest}>⛔ Zastavit zbývající popisky</button>
+				{:else}
+					✔ Popisky k této objednávce vytištěny: {st.done} ks{st.cancelled ? ` (zastaveno ${st.cancelled} ks)` : ''}
+				{/if}
+			</div>
+		{/if}
+		{#if repeat}
+			<div class="rounded-lg bg-amber-900/70 p-2 text-sm font-bold text-amber-100">
+				⚠ {repeat}
+				<div class="mt-1.5 flex gap-1.5">
+					<button class="flex-1 rounded-lg bg-gray-800 py-2.5 text-sm font-black" onclick={() => ((repeat = null), (againArmed = false))}>Nechat být</button>
+					<button
+						class="flex-1 rounded-lg py-2.5 text-sm font-black {againArmed ? 'bg-red-600' : 'bg-amber-600 text-black'}"
+						disabled={busy}
+						onclick={() => (againArmed ? print(true) : (againArmed = true))}>{againArmed ? `Opravdu znovu ${total} ks?` : 'Přesto tisknout znovu'}</button
+					>
+				</div>
+			</div>
+		{/if}
 		{#if msg}
 			<div class="rounded-lg p-2 text-sm font-bold {msg.startsWith('✔') ? 'bg-emerald-900/60 text-emerald-200' : 'bg-red-900/60 text-red-200'}">{msg}</div>
 		{/if}
-		<button class="btn mt-auto shrink-0 bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total} onclick={print}>
+		<button class="btn mt-auto shrink-0 bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total || !!repeat} onclick={() => print()}>
 			{busy ? 'Posílám na tiskárnu…' : total ? `🖨 Tisknout ${total} ks popisků` : 'Nic není vybráno'}
 		</button>
 	{/if}

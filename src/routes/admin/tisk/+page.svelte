@@ -84,7 +84,7 @@
 								<td class="py-1 pr-2 whitespace-nowrap">{j.time}</td>
 								<td class="pr-2">{j.title}</td>
 								<td class="pr-2 font-bold {j.status === 'done' ? 'text-emerald-300' : j.status === 'failed' ? 'text-red-300' : 'text-amber-300'}">
-									{({ queued: 'čeká', taken: 'tiskne se', done: 'vytištěno', failed: 'chyba' } as Record<string, string>)[j.status] ?? j.status}
+									{({ queued: 'čeká', taken: 'tiskne se', done: 'vytištěno', failed: 'chyba', cancelled: 'zrušeno' } as Record<string, string>)[j.status] ?? j.status}
 									{#if j.error}<div class="text-[10px] font-normal">{j.error}</div>{/if}
 								</td>
 								<td class="py-1">

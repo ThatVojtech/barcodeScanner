@@ -317,7 +317,9 @@ export const printJobs = pgTable('print_jobs', {
 	attempts: integer('attempts').notNull().default(0),
 	createdAt: timestamp('created_at').notNull().defaultNow(),
 	takenAt: timestamp('taken_at'),
-	doneAt: timestamp('done_at')
+	doneAt: timestamp('done_at'),
+	/** what the job belongs to, e.g. 'labels:261039' (Czech labels of that order) – guards against printing twice */
+	ref: varchar('ref', { length: 40 })
 });
 
 export const partners = pgTable('partners', {

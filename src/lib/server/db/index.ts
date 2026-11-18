@@ -210,6 +210,7 @@ const initPromise = pglite
 			taken_at timestamp,
 			done_at timestamp
 		);
+		ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS ref varchar(40);
 
 		CREATE TABLE IF NOT EXISTS order_items (
 			id serial PRIMARY KEY,

@@ -456,7 +456,7 @@ export const labelPrintSize = () => ({ ...LABEL_SIZE, dpi: labelPrinterDpi() });
  * Queues printed labels: one job per label with its number of copies. The picture comes from the
  * browser (the same as the preview); the server checks it is the product's label and a sane PNG.
  */
-export async function queueLabelPrints(items: { productId?: number; labelId: number; copies: number; png: string }[], who: string) {
+export async function queueLabelPrints(items: { productId?: number; labelId: number; copies: number; png: string }[], who: string, ref?: string) {
 	const ids = [...new Set(items.map((i) => Number(i.labelId)))].filter(Number.isFinite);
 	if (!ids.length) throw new Error('Nic k tisku');
 	const found = new Map((await db.select({ id: labels.id, title: labels.title }).from(labels).where(inArray(labels.id, ids))).map((l) => [l.id, l]));
@@ -469,7 +469,7 @@ export async function queueLabelPrints(items: { productId?: number; labelId: num
 		if (!(copies >= 1 && copies <= 500)) throw new Error(`Počet kusů musí být 1–500 (${l.title})`);
 		const png = String(it.png ?? '');
 		if (png.length > 3_000_000 || !png.startsWith('iVBORw0KGgo')) throw new Error('Obrázek štítku je poškozený – obnov stránku');
-		jobs.push(await queuePng(`Popisek ${l.title.slice(0, 60)} ×${copies}${who ? ` (${who})` : ''}`, { png, wMm: size.wMm, hMm: size.hMm, copies }));
+		jobs.push(await queuePng(`Popisek ${l.title.slice(0, 60)} ×${copies}${who ? ` (${who})` : ''}`, { png, wMm: size.wMm, hMm: size.hMm, copies }, ref));
 	}
 	return jobs.length;
 }

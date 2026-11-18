@@ -42,10 +42,10 @@ export async function queueZpl(title: string, zpl: string) {
 }
 
 /** Picture label for the label printer (TJ45): PNG base64, size in mm, number of copies */
-export async function queuePng(title: string, p: { png: string; wMm: number; hMm: number; copies: number }) {
+export async function queuePng(title: string, p: { png: string; wMm: number; hMm: number; copies: number }, ref?: string) {
 	const [job] = await db
 		.insert(printJobs)
-		.values({ title, kind: 'png', data: JSON.stringify({ png: p.png, w: p.wMm, h: p.hMm, copies: p.copies }) })
+		.values({ title, kind: 'png', data: JSON.stringify({ png: p.png, w: p.wMm, h: p.hMm, copies: p.copies }), ref: ref ?? null })
 		.returning();
 	return job;
 }
@@ -116,6 +116,43 @@ export async function finishJob(id: number, ok: boolean, error?: string) {
 			if (ids.length) await db.update(orders).set({ printedAt: new Date(), printCount: sql`${orders.printCount} + 1` }).where(inArray(orders.id, ids));
 		} catch {}
 	}
+}
+
+/** Jobs of one ref (e.g. Czech labels of an order) from the last hour: what's printed, what's waiting */
+export async function refJobs(ref: string) {
+	const rows = await db
+		.select({ id: printJobs.id, status: printJobs.status, data: printJobs.data, createdAt: printJobs.createdAt, doneAt: printJobs.doneAt })
+		.from(printJobs)
+		.where(and(eq(printJobs.ref, ref), sql`${printJobs.createdAt} > now() - interval '60 minutes'`))
+		.orderBy(asc(printJobs.id));
+	const copiesOf = (d: string) => {
+		try {
+			return Math.max(1, Number(JSON.parse(d).copies) || 1);
+		} catch {
+			return 1;
+		}
+	};
+	const sum = (st: string[]) => rows.filter((r) => st.includes(r.status)).reduce((s, r) => s + copiesOf(r.data), 0);
+	const last = rows.at(-1);
+	return {
+		jobs: rows.length,
+		waiting: sum(['queued']),
+		printing: sum(['taken']),
+		done: sum(['done']),
+		failed: sum(['failed']),
+		cancelled: sum(['cancelled']),
+		lastAt: last ? last.createdAt.toISOString() : null
+	};
+}
+
+/** Stops what has not started printing yet (the job on the printer right now finishes) */
+export async function cancelRef(ref: string) {
+	const r = await db
+		.update(printJobs)
+		.set({ status: 'cancelled', doneAt: new Date(), error: 'zrušeno' })
+		.where(and(eq(printJobs.ref, ref), eq(printJobs.status, 'queued')))
+		.returning({ id: printJobs.id });
+	return r.length;
 }
 
 export async function reprintJob(id: number) {
