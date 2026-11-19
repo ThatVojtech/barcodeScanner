@@ -198,6 +198,14 @@ const initPromise = pglite
 			updated_at timestamp NOT NULL DEFAULT now()
 		);
 		CREATE INDEX IF NOT EXISTS label_links_label_idx ON label_links (label_id);
+		CREATE TABLE IF NOT EXISTS label_links_sk (
+			product_id integer PRIMARY KEY,
+			label_id integer NOT NULL,
+			status varchar(12) NOT NULL DEFAULT 'suggested',
+			score real NOT NULL DEFAULT 0,
+			updated_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS label_links_sk_label_idx ON label_links_sk (label_id);
 		CREATE TABLE IF NOT EXISTS print_jobs (
 			id serial PRIMARY KEY,
 			title text NOT NULL,

@@ -302,6 +302,14 @@ export const labelLinks = pgTable('label_links', {
 	score: real('score').notNull().default(0),
 	updatedAt: timestamp('updated_at').notNull().defaultNow()
 });
+/** The same for the Slovak labels (lang 'sk') – a product can have a Czech and a Slovak label */
+export const labelLinksSk = pgTable('label_links_sk', {
+	productId: integer('product_id').primaryKey(),
+	labelId: integer('label_id').notNull(),
+	status: varchar('status', { length: 12 }).notNull().default('suggested'),
+	score: real('score').notNull().default(0),
+	updatedAt: timestamp('updated_at').notNull().defaultNow()
+});
 
 /** Labels waiting for the print agent on the warehouse PC (Zebra GK420d) */
 export const printJobs = pgTable('print_jobs', {

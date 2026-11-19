@@ -1,8 +1,10 @@
 import { fail } from '@sveltejs/kit';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '$lib/server/db';
-import { labelLinks, labels, products, shopItems } from '$lib/server/db/schema';
+import { labels, products, shopItems } from '$lib/server/db/schema';
 import {
+	asLang,
+	linksOf,
 	confirmLinks,
 	groupMates,
 	importLabels,
@@ -26,13 +28,17 @@ export const load = async ({ url }) => {
 	const tab = (['products', 'review', 'confirmed', 'unlinked', 'all'].includes(url.searchParams.get('tab') ?? '') ? url.searchParams.get('tab') : 'products') as Tab;
 	const q = (url.searchParams.get('q') ?? '').trim();
 	const page = Math.max(0, Number(url.searchParams.get('p')) || 0);
-	const counts = await labelCounts();
+	// CZ / SK: each language has its own labels and its own pairs with products
+	const lang = asLang(url.searchParams.get('lang'));
+	const labelLinks = linksOf(lang);
+	const counts = await labelCounts(lang);
 
 	if (tab === 'products') {
 		const fq = url.searchParams.get('f');
 		const f = (['none', 'suggested', 'confirmed', 'all'].includes(fq ?? '') ? fq : counts.suggested ? 'suggested' : 'none') as Filter;
-		const groups = await productLabelOverview({ q, filter: f });
+		const groups = await productLabelOverview({ q, filter: f, lang });
 		return {
+			lang,
 			tab,
 			f,
 			q,
@@ -48,7 +54,7 @@ export const load = async ({ url }) => {
 	}
 
 	const [all, links] = await Promise.all([
-		db.select().from(labels),
+		db.select().from(labels).where(eq(labels.lang, lang)),
 		db
 			.select({
 				productId: labelLinks.productId,
@@ -73,7 +79,7 @@ export const load = async ({ url }) => {
 		const hay = norm(`${l.title} ${l.source} ${(byLabel.get(l.id) ?? []).map((x) => x.name).join(' ')}`);
 		return words.every((w) => hay.includes(w));
 	};
-	const usable = (l: (typeof all)[number]) => l.lang === 'cz' && !l.dup && !l.hidden;
+	const usable = (l: (typeof all)[number]) => !l.dup && !l.hidden;
 	let list = all.filter((l) => {
 		const ls = byLabel.get(l.id) ?? [];
 		if (tab === 'review') return ls.some((x) => x.status === 'suggested');
@@ -87,6 +93,7 @@ export const load = async ({ url }) => {
 	list.sort((a, b) => (tab === 'review' ? minScore(a.id) - minScore(b.id) : 0) || a.title.localeCompare(b.title, 'cs'));
 
 	return {
+		lang,
 		tab,
 		q,
 		page,
@@ -132,27 +139,31 @@ export const actions = {
 			return fail(500, { msg: `⚠ ${(e as Error).message}` });
 		}
 	},
-	suggest: async () => {
-		const r = await suggestLinks();
+	suggest: async ({ url }) => {
+		const r = await suggestLinks(undefined, asLang(url.searchParams.get('lang')));
 		return { msg: `Spárováno: ${r.added} nových návrhů (z ${r.products} produktů a ${r.labels} popisků). Potvrzené páry se nemění.` };
 	},
-	confirm: async ({ request }) => {
+	confirm: async ({ request, url }) => {
 		const f = await request.formData();
-		await confirmLinks(ids(f.get('products')));
+		await confirmLinks(ids(f.get('products')), asLang(url.searchParams.get('lang')));
 		return { msg: '✔ Potvrzeno' };
 	},
-	unlink: async ({ request }) => {
+	unlink: async ({ request, url }) => {
 		const f = await request.formData();
-		for (const p of ids(f.get('products'))) await removeLink(p);
+		const lang = asLang(url.searchParams.get('lang'));
+		for (const p of ids(f.get('products'))) await removeLink(p, lang);
 		return { msg: 'Odebráno' };
 	},
-	link: async ({ request }) => {
+	link: async ({ request, url }) => {
 		const f = await request.formData();
+		const lang = asLang(url.searchParams.get('lang'));
 		const labelId = Number(f.get('label'));
 		const productId = Number(f.get('product'));
 		if (!labelId || !productId) return fail(400, { msg: 'Vyber produkt' });
 		const all = f.get('group') ? await groupMates(productId) : [productId];
-		for (const p of all) await setLink(p, labelId, 'confirmed');
+		const [l] = await db.select({ lang: labels.lang }).from(labels).where(eq(labels.id, labelId)).limit(1);
+		if (l?.lang !== lang) return fail(400, { msg: '⚠ Popisek je v jiném jazyce' });
+		for (const p of all) await setLink(p, labelId, 'confirmed', lang);
 		return { msg: `✔ Přiřazeno ${all.length} ${all.length === 1 ? 'produktu' : 'produktům'}` };
 	},
 	edit: async ({ request }) => {
@@ -167,12 +178,13 @@ export const actions = {
 	hide: async ({ request }) => {
 		const f = await request.formData();
 		const id = Number(f.get('label'));
-		const [l] = await db.select({ hidden: labels.hidden }).from(labels).where(eq(labels.id, id)).limit(1);
+		const [l] = await db.select({ hidden: labels.hidden, lang: labels.lang }).from(labels).where(eq(labels.id, id)).limit(1);
 		if (!l) return fail(404, { msg: 'Nenalezeno' });
 		await db.update(labels).set({ hidden: !l.hidden }).where(eq(labels.id, id));
 		if (!l.hidden) {
-			const ls = await db.select({ p: labelLinks.productId }).from(labelLinks).where(eq(labelLinks.labelId, id));
-			if (ls.length) await db.delete(labelLinks).where(inArray(labelLinks.productId, ls.map((x) => x.p)));
+			const t = linksOf(asLang(l.lang));
+			const ls = await db.select({ p: t.productId }).from(t).where(eq(t.labelId, id));
+			if (ls.length) await db.delete(t).where(inArray(t.productId, ls.map((x) => x.p)));
 		}
 		return { msg: l.hidden ? 'Popisek znovu zobrazen' : 'Popisek skryt (a jeho páry odebrány)' };
 	}

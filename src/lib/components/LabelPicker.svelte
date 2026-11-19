@@ -15,6 +15,7 @@
 		currentId = null,
 		size,
 		linkUrl = '/api/labels/link',
+		lang = 'cz',
 		onpicked,
 		onclose
 	}: {
@@ -24,6 +25,8 @@
 		size: LabelSize;
 		/** '/api/labels/link' (scanner, operator) or '/admin/popisky/link' (admin) */
 		linkUrl?: string;
+		/** which language's labels: 'cz' or 'sk' */
+		lang?: 'cz' | 'sk';
 		onpicked: (labelId: number | null) => void;
 		onclose: () => void;
 	} = $props();
@@ -47,7 +50,7 @@
 	async function load() {
 		const my = ++seq;
 		try {
-			const r = await (await fetch(`/api/labels/list?product=${productId}&q=${encodeURIComponent(q.trim())}`)).json();
+			const r = await (await fetch(`/api/labels/list?product=${productId}&lang=${lang}&q=${encodeURIComponent(q.trim())}`)).json();
 			if (my !== seq) return;
 			list = r.labels ?? [];
 			if (!sel && list && !q.trim()) sel = list.find((l) => l.id === currentId) ?? null;
@@ -65,7 +68,7 @@
 		err = '';
 		try {
 			const r = await (
-				await fetch(linkUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ productId, labelId, group }) })
+				await fetch(linkUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ productId, labelId, group, lang }) })
 			).json();
 			if (!r.ok) {
 				err = r.error;
@@ -89,7 +92,7 @@
 	<div class="flex w-full max-w-3xl flex-col gap-2 overflow-hidden bg-gray-950 p-2.5 sm:rounded-2xl sm:border sm:border-gray-700">
 		<div class="flex items-start gap-2">
 			<div class="min-w-0 flex-1">
-				<div class="text-[11px] font-bold text-gray-400">Popisek pro produkt</div>
+				<div class="text-[11px] font-bold text-gray-400">{lang === 'sk' ? '🇸🇰 Slovenský' : '🇨🇿 Český'} popisek pro produkt</div>
 				<div class="text-sm leading-tight font-black text-white">{productName}</div>
 			</div>
 			<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={onclose}>✕ Zavřít</button>

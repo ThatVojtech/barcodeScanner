@@ -86,7 +86,7 @@
 		{@render tile('/admin/dochazka', '🕘', 'Docházka', data.missingShifts ? 'warn' : data.atWork.length ? 'ok' : 'plain', work)}
 		{@render tile('/sync', '🔗', 'Pohoda', !pohoda ? 'plain' : pohoda.online ? 'ok' : 'bad', pohodaBody)}
 		{@render tile('/admin/tisk', '🖨', 'Tiskárny', !agentOk || data.failedPrints || (a && !a.png) ? 'bad' : 'ok', printers)}
-		{@render tile('/admin/popisky', '🏷', 'České popisky', data.labels.suggested ? 'warn' : 'plain', labels)}
+		{@render tile('/admin/popisky', '🏷', 'Popisky CZ / SK', data.labels.suggested ? 'warn' : 'plain', labels)}
 		{@render tile('/admin/zalohy', '💾', 'Zálohy', !data.backup || data.backup.hoursAgo > 30 ? 'bad' : 'ok', backup)}
 		{@render tile('/admin/platby', '⚙', 'Ostatní', 'plain', other)}
 	</div>

@@ -101,6 +101,7 @@
 		e.preventDefault();
 		const fd = new FormData(e.currentTarget as HTMLFormElement);
 		if (adding2?.productId) fd.set('productId', String(adding2.productId));
+		fd.set('lang', data.lang);
 		if (upGroup) fd.set('group', '1');
 		upBusy = true;
 		upMsg = '';
@@ -137,21 +138,29 @@
 	] as const;
 </script>
 
-<svelte:head><title>České popisky – WMS Admin</title></svelte:head>
+<svelte:head><title>{data.lang === 'sk' ? 'Slovenské' : 'České'} popisky – WMS Admin</title></svelte:head>
 
 <div class="flex flex-col gap-3">
 	<div class="flex flex-wrap items-center gap-2">
-		<h1 class="flex-1 text-2xl font-black">🏷 České popisky produktů</h1>
+		<h1 class="text-2xl font-black">🏷 {data.lang === 'sk' ? 'Slovenské' : 'České'} popisky produktů</h1>
+		<div class="flex flex-1 gap-1">
+			{#each [['cz', '🇨🇿 CZ'], ['sk', '🇸🇰 SK']] as [lg, label] (lg)}
+				<button
+					class="rounded-lg px-3 py-1.5 text-sm font-black {data.lang === lg ? 'bg-white text-black' : 'bg-gray-800 text-gray-300'}"
+					onclick={() => nav({ lang: lg === 'cz' ? null : lg, p: null, q: null, f: null })}>{label}</button
+				>
+			{/each}
+		</div>
 		<button class="rounded-lg bg-teal-700 px-3 py-2 text-sm font-black" onclick={() => ((adding2 = { productId: null, name: null }), (upMsg = ''))}>➕ Nový popisek</button>
-		<form method="POST" action="?/import" use:enhance={pending('import')}>
+		<form method="POST" action="?lang={data.lang}&/import" use:enhance={pending('import')}>
 			<button class="rounded-lg bg-gray-700 px-3 py-2 text-sm font-black" disabled={!!busy}>{busy === 'import' ? 'Načítám…' : '📂 Načíst ze složky'}</button>
 		</form>
-		<form method="POST" action="?/suggest" use:enhance={pending('suggest')}>
+		<form method="POST" action="?lang={data.lang}&/suggest" use:enhance={pending('suggest')}>
 			<button class="rounded-lg bg-amber-600 px-3 py-2 text-sm font-black text-black" disabled={!!busy}>{busy === 'suggest' ? 'Páruji…' : '🤖 Spárovat s produkty'}</button>
 		</form>
 	</div>
 	<p class="text-xs text-gray-400">
-		Složka: <span class="font-mono">{data.dir}</span> (přednost má podsložka BARCODE; „stare“ a „EANY ACURATTE“ se přeskakují, slovenské se nepárují).
+		Složka: <span class="font-mono">{data.dir}</span> (přednost má podsložka BARCODE; „stare“ a „EANY ACURATTE“ se přeskakují; slovenské se poznají podle podsložky „SK“ nebo „SK“ v názvu souboru a mají vlastní párování).
 		Popisků k použití: <b class="text-white">{data.counts.labels}</b> · páry ke kontrole: <b class="text-amber-300">{data.counts.suggested}</b> · potvrzené:
 		<b class="text-emerald-300">{data.counts.confirmed}</b>. Tisk {data.size.wMm} × {data.size.hMm} mm, {data.size.dpi} dpi. U objednávky na čtečce se pak objeví 🏷 Popisky.
 	</p>
@@ -198,7 +207,7 @@
 								</button>
 							{:else}<span class="min-w-0 flex-1 text-gray-500">bez popisku</span>{/if}
 							{#if v.status === 'suggested'}
-								<form method="POST" action="?/confirm" use:enhance>
+								<form method="POST" action="?lang={data.lang}&/confirm" use:enhance>
 									<input type="hidden" name="products" value={g.variants.map((x) => x.id).join(',')} />
 									<button class="rounded bg-emerald-700 px-2 py-1 font-black">✓ Potvrdit</button>
 								</form>
@@ -223,7 +232,7 @@
 										>
 									{:else}<span class="min-w-0 flex-1 truncate text-gray-500">bez popisku</span>{/if}
 									{#if v.status === 'suggested'}
-										<form method="POST" action="?/confirm" use:enhance>
+										<form method="POST" action="?lang={data.lang}&/confirm" use:enhance>
 											<input type="hidden" name="products" value={v.id} />
 											<button class="rounded bg-emerald-700 px-1.5 font-black">✓</button>
 										</form>
@@ -242,7 +251,7 @@
 	<div class="grid gap-3 lg:grid-cols-2">
 		{#each data.labels as l (l.id)}
 			{@const suggested = l.links.filter((x) => x.status === 'suggested')}
-			<div class="flex gap-3 rounded-2xl bg-gray-900 p-3 {l.hidden || l.dup || l.lang !== 'cz' ? 'opacity-60' : ''}">
+			<div class="flex gap-3 rounded-2xl bg-gray-900 p-3 {l.hidden || l.dup ? 'opacity-60' : ''}">
 				<div class="flex shrink-0 flex-col items-center gap-1">
 					<canvas use:preview={l.paras} class="h-[180px] w-[180px] rounded border border-gray-700 bg-white [image-rendering:pixelated]"></canvas>
 					<button class="w-full rounded bg-gray-800 px-2 py-1 text-[11px] font-bold" onclick={() => testPrint(l.id, l.paras)}>🖨 Zkušební tisk</button>
@@ -266,14 +275,14 @@
 								<span class="shrink-0 text-[10px] text-gray-400">{x.stock} ks</span>
 								{#if x.status === 'suggested'}
 									<span class="shrink-0 text-[10px] font-bold text-amber-300">{Math.round(x.score * 100)} %</span>
-									<form method="POST" action="?/confirm" use:enhance>
+									<form method="POST" action="?lang={data.lang}&/confirm" use:enhance>
 										<input type="hidden" name="products" value={x.productId} />
 										<button class="rounded bg-emerald-700 px-1.5 font-black" title="Potvrdit">✓</button>
 									</form>
 								{:else}
 									<span class="shrink-0 text-emerald-400">✔</span>
 								{/if}
-								<form method="POST" action="?/unlink" use:enhance>
+								<form method="POST" action="?lang={data.lang}&/unlink" use:enhance>
 									<input type="hidden" name="products" value={x.productId} />
 									<button class="rounded bg-gray-800 px-1.5 font-black text-red-300" title="Odebrat">✕</button>
 								</form>
@@ -285,13 +294,13 @@
 
 					<div class="flex flex-wrap gap-1.5">
 						{#if suggested.length > 1}
-							<form method="POST" action="?/confirm" use:enhance>
+							<form method="POST" action="?lang={data.lang}&/confirm" use:enhance>
 								<input type="hidden" name="products" value={suggested.map((x) => x.productId).join(',')} />
 								<button class="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-black">✓ Potvrdit vše ({suggested.length})</button>
 							</form>
 						{/if}
 						{#if suggested.length}
-							<form method="POST" action="?/unlink" use:enhance>
+							<form method="POST" action="?lang={data.lang}&/unlink" use:enhance>
 								<input type="hidden" name="products" value={suggested.map((x) => x.productId).join(',')} />
 								<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold text-red-300">✕ Zamítnout návrhy</button>
 							</form>
@@ -305,7 +314,7 @@
 							}}>+ Přidat produkt</button
 						>
 						<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={() => (editing = editing === l.id ? null : l.id)}>✏ Upravit text</button>
-						<form method="POST" action="?/hide" use:enhance>
+						<form method="POST" action="?lang={data.lang}&/hide" use:enhance>
 							<input type="hidden" name="label" value={l.id} />
 							<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold text-gray-400">{l.hidden ? 'Zobrazit' : 'Skrýt'}</button>
 						</form>
@@ -318,7 +327,7 @@
 								><input type="checkbox" bind:checked={wholeGroup} /> i všem ostatním příchutím stejného produktu</label
 							>
 							{#each found.slice(0, 12) as p (p.id)}
-								<form method="POST" action="?/link" use:enhance={() => async ({ update }) => {
+								<form method="POST" action="?lang={data.lang}&/link" use:enhance={() => async ({ update }) => {
 									await update({ reset: false });
 									adding = null;
 								}}>
@@ -332,7 +341,7 @@
 					{/if}
 
 					{#if editing === l.id}
-						<form method="POST" action="?/edit" class="flex flex-col gap-1" use:enhance={() => async ({ update }) => {
+						<form method="POST" action="?lang={data.lang}&/edit" class="flex flex-col gap-1" use:enhance={() => async ({ update }) => {
 								await update({ reset: false });
 								editing = null;
 							}}>
@@ -368,6 +377,7 @@
 		currentId={picking.labelId}
 		size={data.size}
 		linkUrl="/admin/popisky/link"
+		lang={data.lang}
 		onpicked={() => ((picking = null), invalidateAll())}
 		onclose={() => (picking = null)}
 	/>
@@ -377,14 +387,16 @@
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
 		<form class="flex w-full max-w-xl flex-col gap-2 rounded-2xl border border-gray-700 bg-gray-900 p-4 text-sm" onsubmit={upload}>
 			<div class="flex items-center gap-2">
-				<div class="flex-1 text-lg font-black">➕ Nový popisek</div>
+				<div class="flex-1 text-lg font-black">➕ Nový {data.lang === 'sk' ? 'slovenský 🇸🇰' : 'český 🇨🇿'} popisek</div>
 				<button type="button" class="rounded bg-gray-800 px-2 py-1 text-xs" onclick={() => (adding2 = null)}>✕</button>
 			</div>
 			{#if adding2.name}<div class="text-xs text-gray-400">rovnou pro: <b class="text-white">{adding2.name}</b></div>{/if}
 			<label class="flex flex-col gap-1 rounded-lg bg-gray-950 p-3">
 				<span class="font-bold">Nahrát soubor ze Wordu (.docx) nebo LibreOffice (.odt)</span>
 				<input type="file" name="file" accept=".docx,.odt" class="text-xs" />
-				<span class="text-[11px] text-gray-500">Uloží se do složky popisy/nahrane a dá se pak upravit tady v adminu.</span>
+				<span class="text-[11px] text-gray-500"
+					>{data.lang === 'sk' ? 'Slovenský popisek – uloží se do složky popisy/nahrane/SK' : 'Uloží se do složky popisy/nahrane'} a dá se pak upravit tady v adminu.</span
+				>
 			</label>
 			<div class="text-center text-xs text-gray-500">– nebo napiš text –</div>
 			<textarea name="text" rows="8" class="rounded-lg bg-gray-950 p-2 font-mono text-xs" placeholder={PLACEHOLDER} bind:value={upText}></textarea>
@@ -424,7 +436,7 @@
 				{#if pk.status === 'suggested'}
 					<form
 						method="POST"
-						action="?/confirm"
+						action="?lang={data.lang}&/confirm"
 						class="flex-1"
 						use:enhance={() =>
 							async ({ update }) => {

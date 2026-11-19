@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
-	 * Czech labels for a picking order: products of the order that have a label, tick which to print and
-	 * how many (prefilled with the ordered amount – lower it when part is already labelled). Prints on the TJ45.
+	 * Czech or Slovak labels for a picking order: products of the order that have a label, tick which to
+	 * print and how many (prefilled with the ordered amount – lower it when part is already labelled).
+	 * CZ / SK switch at the top (each language has its own labels and pairs). Prints on the TJ45.
 	 */
 	import { ok, error } from '$lib/feedback.svelte';
 	import { labelPng, renderLabel, type LabelPara, type LabelSize } from '$lib/labelRender';
@@ -11,6 +12,8 @@
 	let { orderId, orderNumber, onclose }: { orderId: number; orderNumber: string; onclose: () => void } = $props();
 
 	let items = $state<(Item & { on: boolean; copies: number })[] | null>(null);
+	/** Czech (default) or Slovak labels */
+	let lang = $state<'cz' | 'sk'>('cz');
 	let size = $state<LabelSize | null>(null);
 	let err = $state('');
 	let msg = $state('');
@@ -26,7 +29,7 @@
 	const left = $derived(st ? st.waiting + st.printing : 0);
 	async function loadStatus() {
 		try {
-			const r = await (await fetch(`/api/labels/print?order=${encodeURIComponent(orderNumber)}`)).json();
+			const r = await (await fetch(`/api/labels/print?order=${encodeURIComponent(orderNumber)}&lang=${lang}`)).json();
 			if (r.ok) st = r;
 		} catch {}
 	}
@@ -40,13 +43,13 @@
 		busy = true;
 		try {
 			const r = await (
-				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'cancel', order: orderNumber }) })
+				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'cancel', order: orderNumber, lang }) })
 			).json();
 			if (r.ok) {
 				st = r;
 				repeat = null;
 				ok();
-				msg = r.cancelled ? `✔ Zastaveno – zbytek popisků se tisknout nebude${r.printing ? ' (ten, co je zrovna v tiskárně, ještě doběhne)' : ''}` : '✔ Už nebylo co zastavit';
+				msg = r.cancelledJobs ? `✔ Zastaveno – zbytek popisků se tisknout nebude${r.printing ? ' (ten, co je zrovna v tiskárně, ještě doběhne)' : ''}` : '✔ Už nebylo co zastavit';
 			} else error(r.error);
 		} catch (e) {
 			error('Chyba spojení: ' + (e as Error).message);
@@ -60,7 +63,9 @@
 
 	async function load() {
 		try {
-			const r = await (await fetch(`/api/labels/order/${orderId}`)).json();
+			const want = lang;
+			const r = await (await fetch(`/api/labels/order/${orderId}?lang=${want}`)).json();
+			if (want !== lang) return;
 			if (!r.ok) {
 				err = r.error;
 				return;
@@ -75,6 +80,21 @@
 		}
 	}
 	load();
+
+	function setLang(l: 'cz' | 'sk') {
+		if (l === lang || busy) return;
+		lang = l;
+		items = null;
+		without = [];
+		st = null;
+		repeat = null;
+		againArmed = false;
+		msg = '';
+		err = '';
+		show = null;
+		load();
+		loadStatus();
+	}
 
 	const chosen = $derived((items ?? []).filter((i) => i.on && i.copies > 0));
 	const total = $derived(chosen.reduce((s, i) => s + i.copies, 0));
@@ -99,7 +119,7 @@
 			const sz = size;
 			const payload = [...byLabel.values()].map((x) => ({ labelId: x.labelId, copies: x.copies, png: labelPng(x.paras, sz).png }));
 			const r = await (
-				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: payload, order: orderNumber, again }) })
+				await fetch('/api/labels/print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: payload, order: orderNumber, again, lang }) })
 			).json();
 			if (r.repeat) {
 				repeat = r.error;
@@ -114,7 +134,7 @@
 				return;
 			}
 			ok();
-			msg = `✔ ${r.copies} ks popisků posláno na tiskárnu TJ45`;
+			msg = `✔ ${r.copies} ks ${lang === 'sk' ? 'slovenských ' : ''}popisků posláno na tiskárnu TJ45`;
 			await loadStatus();
 		} catch (e) {
 			msg = 'Chyba spojení: ' + (e as Error).message;
@@ -127,8 +147,19 @@
 
 <div class="fixed inset-0 z-40 flex flex-col gap-2 overflow-auto bg-gray-950 p-2.5">
 	<div class="flex items-center justify-between">
-		<h2 class="text-base font-black">🏷 České popisky</h2>
+		<h2 class="text-base font-black">🏷 {lang === 'sk' ? 'Slovenské' : 'České'} popisky</h2>
 		<button class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" onclick={onclose}>✕ Zavřít</button>
+	</div>
+
+	<!-- which language: each has its own labels -->
+	<div class="grid shrink-0 grid-cols-2 gap-1.5">
+		{#each [['cz', '🇨🇿 Česky'], ['sk', '🇸🇰 Slovensky']] as [l, label] (l)}
+			<button
+				class="rounded-xl py-3 text-base font-black {lang === l ? (l === 'sk' ? 'bg-blue-600 text-white ring-2 ring-blue-300' : 'bg-red-600 text-white ring-2 ring-red-300') : 'bg-gray-800 text-gray-400'}"
+				disabled={busy}
+				onclick={() => setLang(l as 'cz' | 'sk')}>{label}</button
+			>
+		{/each}
 	</div>
 
 	{#if err}
@@ -137,7 +168,7 @@
 		<div class="p-4 text-center text-sm text-gray-400">Načítám…</div>
 	{:else}
 		{#if !items.length}
-			<div class="rounded-lg bg-gray-900 p-3 text-sm text-gray-300">Žádný produkt v této objednávce zatím nemá český popisek – vyber ho níže.</div>
+			<div class="rounded-lg bg-gray-900 p-3 text-sm text-gray-300">Žádný produkt v této objednávce zatím nemá {lang === 'sk' ? 'slovenský' : 'český'} popisek – vyber ho níže.</div>
 		{/if}
 		<div class="text-[11px] text-gray-400">Zaškrtni, co polepit, a kolik kusů. Když je část už polepená, sniž počet.</div>
 		{#each items as it (it.productId)}
@@ -215,7 +246,7 @@
 			<div class="rounded-lg p-2 text-sm font-bold {msg.startsWith('✔') ? 'bg-emerald-900/60 text-emerald-200' : 'bg-red-900/60 text-red-200'}">{msg}</div>
 		{/if}
 		<button class="btn mt-auto shrink-0 bg-amber-500 py-4 text-lg font-black text-black" disabled={busy || !total || !!repeat} onclick={() => print()}>
-			{busy ? 'Posílám na tiskárnu…' : total ? `🖨 Tisknout ${total} ks popisků` : 'Nic není vybráno'}
+			{busy ? 'Posílám na tiskárnu…' : total ? `🖨 Tisknout ${total} ks ${lang === 'sk' ? 'SK ' : ''}popisků` : 'Nic není vybráno'}
 		</button>
 	{/if}
 </div>
@@ -226,6 +257,7 @@
 		productName={picking.name}
 		currentId={picking.labelId}
 		{size}
+		{lang}
 		onpicked={() => ((picking = null), load())}
 		onclose={() => (picking = null)}
 	/>

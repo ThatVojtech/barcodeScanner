@@ -619,7 +619,7 @@
 				</button>
 			{/if}
 			<button
-				class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {data.labelCount ? 'bg-amber-500 text-black' : 'bg-gray-700'}"
+				class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {data.labelCount || data.labelCountSk ? 'bg-amber-500 text-black' : 'bg-gray-700'}"
 				onclick={() => {
 					printOpen = false;
 					labelsOpen = true;
@@ -627,8 +627,10 @@
 			>
 				<span class="text-3xl">🏷</span>
 				<span class="flex-1"
-					>České popisky
-					<span class="block text-xs font-bold opacity-80">{data.labelCount ? `${data.labelCount} produktů má popisek` : 'vybrat / přiřadit popisek'}</span></span
+					>Popisky 🇨🇿 CZ / 🇸🇰 SK
+					<span class="block text-xs font-bold opacity-80"
+						>{data.labelCount || data.labelCountSk ? `popisek má: CZ ${data.labelCount} · SK ${data.labelCountSk} produktů` : 'vybrat / přiřadit popisek'}</span
+					></span
 				>
 			</button>
 			<button class="rounded-xl bg-gray-800 py-3.5 text-base font-black" onclick={() => (printOpen = false)}>Zavřít</button>

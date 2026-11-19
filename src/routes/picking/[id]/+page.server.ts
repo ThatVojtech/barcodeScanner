@@ -20,6 +20,7 @@ export const load = async ({ params }) => {
 		glsEnabled: glsEnabled(),
 		packetaEnabled: packetaEnabled(),
 		labelCount: (await labelsForProducts(order.items.filter((i) => !i.removed).map((i) => i.productId))).length,
+		labelCountSk: (await labelsForProducts(order.items.filter((i) => !i.removed).map((i) => i.productId), 'sk')).length,
 		shipmentCount: (await db.select({ id: shipments.id }).from(shipments).where(and(eq(shipments.orderId, order.id), eq(shipments.status, 'created')))).length,
 		cardPaid: card?.status === 'PAID' ? { amount: card.price / 100, transId: card.transId } : null
 	};

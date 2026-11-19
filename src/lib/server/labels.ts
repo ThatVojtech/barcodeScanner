@@ -12,9 +12,15 @@ import { inflateRawSync } from 'node:zlib';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { env } from '$env/dynamic/private';
 import { db } from './db';
-import { labelLinks, labels, products, shopItems } from './db/schema';
+import { labelLinks, labelLinksSk, labels, products, shopItems } from './db/schema';
 import { LABEL_SIZE, type LabelPara } from '$lib/labelRender';
 import { labelPrinterDpi, queuePng } from './printing';
+
+/** cz = Czech labels, sk = Slovak ones (each has its own pairing with products) */
+export type Lang = 'cz' | 'sk';
+export const asLang = (v: unknown): Lang => (v === 'sk' ? 'sk' : 'cz');
+/** pairs table of the language (both tables have the same columns) */
+export const linksOf = (lang: Lang) => (lang === 'sk' ? labelLinksSk : labelLinks) as unknown as typeof labelLinks;
 
 export const labelsDir = () => env.LABELS_DIR || join(homedir(), 'Documents', 'popisy');
 
@@ -148,6 +154,8 @@ const paraText = (p: LabelPara) => p.map((x) => x.t).join('');
 
 /** Slovak versions (SK folders, "(SK)" in the name) are kept but not paired */
 function langOf(rel: string, title: string) {
+	// uploaded in the admin: the folder says it (nahrane/SK/… = Slovak)
+	if (rel.startsWith('nahrane/')) return rel.startsWith('nahrane/SK/') ? 'sk' : 'cz';
 	const parts = rel.split('/');
 	const file = parts[parts.length - 1];
 	if (parts.some((d) => /^SK( |$)/i.test(d)) || /(^|[\s(_-])SK([\s)_.-]|$)/.test(file) || /^\(?SK\)/i.test(title)) return 'sk';
@@ -236,12 +244,12 @@ export const norm = (s: string) =>
 		.replace(/(\d+)\s*(g|gr|kg|ml|l)\b/g, (_, n, u) => (u === 'kg' ? `${Number(n) * 1000}g` : u === 'l' ? `${Number(n) * 1000}ml` : `${n}${u === 'gr' ? 'g' : u}`))
 		.replace(/(\d+)\s*(tablet\w*|tbl|tabs?)\b/g, '$1tab')
 		.replace(/(\d+)\s*(kaps\w*|caps\w*|kap)\b/g, '$1caps')
-		.replace(/(\d+)\s*(pck|pack|pak|sacku|sacky|sacek|davek|serv\w*)\b/g, '$1pck')
+		.replace(/(\d+)\s*(pck|pack|pak|sacku|sacky|sacek|davek|davok|serv\w*)\b/g, '$1pck')
 		.replace(/[^a-z0-9]+/g, ' ')
 		.trim();
 
 const STOP = new Set(
-	'a s v z na do pro se cz sk the of and with g ml x doplnek stravy prichut prichute flavour flavor balen baleni obsah etiketa ok vzorek new nova novy'.split(' ')
+	'a s v z na do pro se cz sk the of and with g ml x doplnek doplnok stravy vyzivovy prichut prichute flavour flavor balen baleni balenie obsah etiketa ok vzorek new nova novy'.split(' ')
 );
 const tokens = (s: string) => norm(s).split(' ').filter((t) => t && !STOP.has(t) && !(t.length === 1 && !/\d/.test(t)));
 
@@ -300,9 +308,9 @@ function bestLabel(name: string, cands: Cand[], idf: Map<string, number>) {
 	return best ? { ...best, margin: best.score - second } : null;
 }
 
-/** usable (Czech, not duplicate, not hidden) labels as pairing candidates + word weights */
-async function candidates() {
-	const ls = await db.select().from(labels).where(and(eq(labels.lang, 'cz'), eq(labels.dup, false), eq(labels.hidden, false)));
+/** usable (that language, not duplicate, not hidden) labels as pairing candidates + word weights */
+async function candidates(lang: Lang = 'cz') {
+	const ls = await db.select().from(labels).where(and(eq(labels.lang, lang), eq(labels.dup, false), eq(labels.hidden, false)));
 	const cands: (Cand & { title: string; folder: string; source: string; paras: LabelPara[] })[] = ls.map((l) => {
 		const file = l.source.split('/').pop()!.replace(/\.(docx|odt|txt)$/i, '').replace(/_/g, ' ');
 		const t = [...new Set([...tokens(l.title), ...tokens(file)])];
@@ -318,8 +326,8 @@ async function candidates() {
  * Labels to choose from for a product: the best fitting first (when no search text), or the ones matching
  * the search words. Used by the "Změnit popisek" picker (scanner and admin).
  */
-export async function rankLabels(opts: { productId?: number | null; q?: string; limit?: number }) {
-	const { cands, idf } = await candidates();
+export async function rankLabels(opts: { productId?: number | null; q?: string; limit?: number; lang?: Lang }) {
+	const { cands, idf } = await candidates(opts.lang ?? 'cz');
 	const limit = opts.limit ?? 40;
 	const words = norm(opts.q ?? '').split(' ').filter(Boolean);
 	const out = (c: (typeof cands)[number], score: number) => ({ id: c.id, title: c.title, folder: c.folder, source: c.source, paras: c.paras, score: Math.round(score * 100) / 100 });
@@ -356,9 +364,10 @@ async function productRows() {
 }
 
 /** Suggests labels for products that have none yet (never touches confirmed or manually set pairs) */
-export async function suggestLinks(minScore = 0.62) {
-	const { cands, idf } = await candidates();
-	const linked = new Set((await db.select({ p: labelLinks.productId }).from(labelLinks)).map((r) => r.p));
+export async function suggestLinks(minScore = 0.62, lang: Lang = 'cz') {
+	const { cands, idf } = await candidates(lang);
+	const t = linksOf(lang);
+	const linked = new Set((await db.select({ p: t.productId }).from(t)).map((r) => r.p));
 	const rows = await productRows();
 	const memo = new Map<string, ReturnType<typeof bestLabel>>();
 	let added = 0;
@@ -367,7 +376,7 @@ export async function suggestLinks(minScore = 0.62) {
 		if (!memo.has(r.base)) memo.set(r.base, bestLabel(r.base, cands, idf));
 		const b = memo.get(r.base);
 		if (!b || b.score < minScore) continue;
-		await db.insert(labelLinks).values({ productId: r.id, labelId: b.id, score: Math.round(b.score * 100) / 100, status: 'suggested' }).onConflictDoNothing();
+		await db.insert(t).values({ productId: r.id, labelId: b.id, score: Math.round(b.score * 100) / 100, status: 'suggested' }).onConflictDoNothing();
 		added++;
 	}
 	return { added, products: rows.length, labels: cands.length };
@@ -375,17 +384,20 @@ export async function suggestLinks(minScore = 0.62) {
 
 // ---------- links
 
-export async function setLink(productId: number, labelId: number, status: 'suggested' | 'confirmed' = 'confirmed') {
+export async function setLink(productId: number, labelId: number, status: 'suggested' | 'confirmed' = 'confirmed', lang: Lang = 'cz') {
+	const t = linksOf(lang);
 	await db
-		.insert(labelLinks)
+		.insert(t)
 		.values({ productId, labelId, status, score: 1 })
-		.onConflictDoUpdate({ target: labelLinks.productId, set: { labelId, status, updatedAt: new Date() } });
+		.onConflictDoUpdate({ target: t.productId, set: { labelId, status, updatedAt: new Date() } });
 }
-export async function confirmLinks(productIds: number[]) {
-	if (productIds.length) await db.update(labelLinks).set({ status: 'confirmed', updatedAt: new Date() }).where(inArray(labelLinks.productId, productIds));
+export async function confirmLinks(productIds: number[], lang: Lang = 'cz') {
+	const t = linksOf(lang);
+	if (productIds.length) await db.update(t).set({ status: 'confirmed', updatedAt: new Date() }).where(inArray(t.productId, productIds));
 }
-export async function removeLink(productId: number) {
-	await db.delete(labelLinks).where(eq(labelLinks.productId, productId));
+export async function removeLink(productId: number, lang: Lang = 'cz') {
+	const t = linksOf(lang);
+	await db.delete(t).where(eq(t.productId, productId));
 }
 
 /** All flavours of the product's e-shop group (for "the same label for all flavours") */
@@ -403,28 +415,30 @@ export async function groupMates(productId: number) {
 }
 
 /** Labels for the products of an order (picking) */
-export async function labelsForProducts(productIds: number[]) {
+export async function labelsForProducts(productIds: number[], lang: Lang = 'cz') {
 	if (!productIds.length) return [];
+	const t = linksOf(lang);
 	return db
-		.select({ productId: labelLinks.productId, status: labelLinks.status, labelId: labels.id, title: labels.title, paras: labels.paras })
-		.from(labelLinks)
-		.innerJoin(labels, eq(labels.id, labelLinks.labelId))
-		.where(inArray(labelLinks.productId, productIds));
+		.select({ productId: t.productId, status: t.status, labelId: labels.id, title: labels.title, paras: labels.paras })
+		.from(t)
+		.innerJoin(labels, eq(labels.id, t.labelId))
+		.where(inArray(t.productId, productIds));
 }
 
-export async function labelCounts() {
+export async function labelCounts(lang: Lang = 'cz') {
+	const t = linksOf(lang);
 	const [r] = await db
 		.select({
-			labels: sql<number>`count(*) filter (where ${labels.lang} = 'cz' and not ${labels.dup} and not ${labels.hidden})::int`,
+			labels: sql<number>`count(*) filter (where ${labels.lang} = ${lang} and not ${labels.dup} and not ${labels.hidden})::int`,
 			all: sql<number>`count(*)::int`
 		})
 		.from(labels);
 	const [k] = await db
 		.select({
-			suggested: sql<number>`count(*) filter (where ${labelLinks.status} = 'suggested')::int`,
-			confirmed: sql<number>`count(*) filter (where ${labelLinks.status} = 'confirmed')::int`
+			suggested: sql<number>`count(*) filter (where ${t.status} = 'suggested')::int`,
+			confirmed: sql<number>`count(*) filter (where ${t.status} = 'confirmed')::int`
 		})
-		.from(labelLinks);
+		.from(t);
 	return { ...r, ...k };
 }
 
@@ -484,10 +498,12 @@ const safeName = (n: string) =>
 		.slice(0, 120);
 
 /** Uploaded Word / LibreOffice file → saved to LABELS_DIR/nahrane/ and imported as a label */
-export async function addUploadedLabel(fileName: string, data: Buffer) {
+export async function addUploadedLabel(fileName: string, data: Buffer, lang: Lang = 'cz') {
 	if (!/\.(docx|odt)$/i.test(fileName)) throw new Error('Nahraj soubor .docx (Word) nebo .odt (LibreOffice)');
 	if (data.length > 10 * 1024 * 1024) throw new Error('Soubor je moc velký');
-	const dir = join(labelsDir(), 'nahrane');
+	// Slovak ones go to nahrane/SK (the import then knows the language from the folder)
+	const sub = lang === 'sk' ? 'nahrane/SK' : 'nahrane';
+	const dir = join(labelsDir(), ...sub.split('/'));
 	mkdirSync(dir, { recursive: true });
 	let name = safeName(fileName);
 	for (let i = 2; existsSync(join(dir, name)); i++) name = safeName(fileName).replace(/(\.\w+)$/, ` (${i})$1`);
@@ -498,19 +514,19 @@ export async function addUploadedLabel(fileName: string, data: Buffer) {
 	const title = paraText(paras[0]).slice(0, 200);
 	const [l] = await db
 		.insert(labels)
-		.values({ source: `nahrane/${name}`, folder: 'nahrane', lang: langOf(`nahrane/${name}`, title), preferred: true, title, paras })
+		.values({ source: `${sub}/${name}`, folder: sub, lang, preferred: true, title, paras })
 		.returning();
 	return l;
 }
 
 /** Label written in the admin (no file); never touched by an import */
-export async function addTextLabel(text: string) {
+export async function addTextLabel(text: string, lang: Lang = 'cz') {
 	const paras = textToParas(text);
 	if (!paras.length) throw new Error('Napiš text popisku – první řádek je název');
 	const title = paraText(paras[0]).slice(0, 200);
 	const [l] = await db
 		.insert(labels)
-		.values({ source: `vlastni/${Date.now()}-${safeName(title).slice(0, 60)}`, folder: 'vlastni', lang: 'cz', preferred: true, edited: true, title, paras })
+		.values({ source: `vlastni/${Date.now()}-${safeName(title).slice(0, 60)}`, folder: 'vlastni', lang, preferred: true, edited: true, title, paras })
 		.returning();
 	return l;
 }
@@ -525,7 +541,8 @@ export type ProductLabelRow = {
 };
 
 /** Products grouped like the e-shop (all flavours of one product together) with their labels */
-export async function productLabelOverview(opts: { q: string; filter: 'none' | 'suggested' | 'confirmed' | 'all' }) {
+export async function productLabelOverview(opts: { q: string; filter: 'none' | 'suggested' | 'confirmed' | 'all'; lang?: Lang }) {
+	const t = linksOf(opts.lang ?? 'cz');
 	const rows = await db
 		.select({
 			id: products.id,
@@ -536,15 +553,15 @@ export async function productLabelOverview(opts: { q: string; filter: 'none' | '
 			groupName: shopItems.groupName,
 			variantLabel: shopItems.variantLabel,
 			visible: shopItems.visible,
-			labelId: labelLinks.labelId,
-			status: labelLinks.status,
-			score: labelLinks.score,
+			labelId: t.labelId,
+			status: t.status,
+			score: t.score,
 			labelTitle: labels.title
 		})
 		.from(products)
 		.leftJoin(shopItems, eq(shopItems.code, products.code))
-		.leftJoin(labelLinks, eq(labelLinks.productId, products.id))
-		.leftJoin(labels, eq(labels.id, labelLinks.labelId));
+		.leftJoin(t, eq(t.productId, products.id))
+		.leftJoin(labels, eq(labels.id, t.labelId));
 	const words = norm(opts.q).split(' ').filter(Boolean);
 	const groups = new Map<string, ProductLabelRow>();
 	for (const r of rows) {
@@ -565,11 +582,17 @@ export async function productLabelOverview(opts: { q: string; filter: 'none' | '
 }
 
 /** Link (or remove with labelId null) for products – optionally all flavours of the e-shop product */
-export async function relink(productId: number, labelId: number | null, wholeGroup: boolean) {
+export async function relink(productId: number, labelId: number | null, wholeGroup: boolean, lang: Lang = 'cz') {
+	if (labelId) {
+		// a label of the other language must not get into this language's pairs
+		const [l] = await db.select({ lang: labels.lang }).from(labels).where(eq(labels.id, labelId)).limit(1);
+		if (!l) throw new Error('Popisek nenalezen');
+		if (l.lang !== lang) throw new Error(lang === 'sk' ? 'To není slovenský popisek' : 'To není český popisek');
+	}
 	const ids = wholeGroup ? await groupMates(productId) : [productId];
 	for (const p of ids) {
-		if (labelId) await setLink(p, labelId, 'confirmed');
-		else await removeLink(p);
+		if (labelId) await setLink(p, labelId, 'confirmed', lang);
+		else await removeLink(p, lang);
 	}
 	return ids.length;
 }

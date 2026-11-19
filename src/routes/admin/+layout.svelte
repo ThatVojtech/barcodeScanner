@@ -18,7 +18,7 @@
 		{
 			title: 'Sklad',
 			items: [
-				{ href: '/admin/popisky', icon: '🏷', label: 'České popisky', badge: () => (data.nav?.labelsToReview ? String(data.nav.labelsToReview) : null), tone: () => 'bg-amber-600 text-black' },
+				{ href: '/admin/popisky', icon: '🏷', label: 'Popisky CZ / SK', badge: () => (data.nav?.labelsToReview ? String(data.nav.labelsToReview) : null), tone: () => 'bg-amber-600 text-black' },
 				{ href: '/admin/tisk-objednavek', icon: '📄', label: 'Tisk objednávek', badge: () => (data.nav?.ordersToPrint ? String(data.nav.ordersToPrint) : null), tone: () => 'bg-sky-600' },
 				{ href: '/admin/tisk', icon: '🖨', label: 'Tiskárny', badge: () => (data.nav && !data.nav.printerOk ? '!' : null), tone: () => 'bg-red-600' },
 				{ href: '/admin/sklad', icon: '📍', label: 'Sklad a ceny' },
