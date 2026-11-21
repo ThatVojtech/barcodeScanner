@@ -12,7 +12,8 @@
 			items: [
 				{ href: '/admin/dochazka', icon: '🕘', label: 'Docházka', badge: () => (data.nav?.atWork ? `${data.nav.atWork} v práci` : null), tone: () => 'bg-emerald-700' },
 				{ href: '/admin/lide', icon: '👥', label: 'Skladníci a zařízení' },
-				{ href: '/admin/aktivita', icon: '📜', label: 'Aktivita' }
+				{ href: '/admin/aktivita', icon: '📜', label: 'Aktivita' },
+				{ href: '/admin/pouzivani', icon: '📊', label: 'Používání čtečky' }
 			]
 		},
 		{

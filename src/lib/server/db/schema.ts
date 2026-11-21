@@ -506,6 +506,20 @@ export const activityLog = pgTable(
 	(t) => [index('activity_log_created_idx').on(t.createdAt)]
 );
 
+/** Scanner usage: which screen was opened, from where and how (number key / tap / scan) – to tune the menu */
+export const uiUsage = pgTable(
+	'ui_usage',
+	{
+		id: serial('id').primaryKey(),
+		operatorCode: varchar('operator_code', { length: 16 }),
+		path: varchar('path', { length: 80 }).notNull(),
+		fromPath: varchar('from_path', { length: 80 }),
+		via: varchar('via', { length: 8 }).notNull().default('tap'),
+		createdAt: timestamp('created_at').notNull().defaultNow()
+	},
+	(t) => [index('ui_usage_created_idx').on(t.createdAt)]
+);
+
 export const productsRel = relations(products, ({ many }) => ({ barcodes: many(productBarcodes) }));
 export const barcodesRel = relations(productBarcodes, ({ one }) => ({
 	product: one(products, { fields: [productBarcodes.productId], references: [products.id] })

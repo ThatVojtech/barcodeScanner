@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ok, error } from '$lib/feedback.svelte';
 
@@ -115,17 +115,22 @@
 		}
 	}
 
+	// back goes where we came from: Synchronizace (its button) or the home menu (Další → 2)
+	let backTo = $state('/');
+	afterNavigate(({ from }) => {
+		if (from?.url.pathname === '/sync') backTo = '/sync';
+	});
 	useBarcodeScanner({
 		onScan: () => {},
 		onKey: (k) => {
-			if (k === '0') goto('/sync');
+			if (k === '0') goto(backTo);
 		}
 	});
 </script>
 
 <div class="flex flex-1 flex-col gap-2 p-2">
 	<div class="flex items-center gap-2">
-		<a href="/sync" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
+		<a href={backTo} class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
 		<h1 class="flex-1 text-lg font-black">🧾 Faktury z výdejek</h1>
 	</div>
 	<div class="text-[11px] text-gray-400">

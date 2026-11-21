@@ -206,6 +206,15 @@ const initPromise = pglite
 			updated_at timestamp NOT NULL DEFAULT now()
 		);
 		CREATE INDEX IF NOT EXISTS label_links_sk_label_idx ON label_links_sk (label_id);
+		CREATE TABLE IF NOT EXISTS ui_usage (
+			id serial PRIMARY KEY,
+			operator_code varchar(16),
+			path varchar(80) NOT NULL,
+			from_path varchar(80),
+			via varchar(8) NOT NULL DEFAULT 'tap',
+			created_at timestamp NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS ui_usage_created_idx ON ui_usage (created_at);
 		CREATE TABLE IF NOT EXISTS print_jobs (
 			id serial PRIMARY KEY,
 			title text NOT NULL,

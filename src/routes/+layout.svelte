@@ -2,6 +2,7 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { afterNavigate } from '$app/navigation';
 	import { ui, unlockAudio } from '$lib/feedback.svelte';
 	import PinLock from '$lib/components/PinLock.svelte';
 	import ShiftQuestion from '$lib/components/ShiftQuestion.svelte';
@@ -116,11 +117,35 @@
 	});
 
 	let lastKey = 0;
+	// Usage tracking (admin → Používání čtečky): which screen opened, from where, and how
+	let keyAt = 0;
+	let burst = 0;
+	let scanAt = 0;
+	let tapAt = 0;
+	const norm = (p: string) => p.replace(/\/\d+(?=\/|$)/g, '/[id]');
+	afterNavigate((nav) => {
+		const to = nav.to?.url.pathname;
+		const from = nav.from?.url.pathname;
+		if (!to || !from || to.startsWith('/admin') || norm(to) === norm(from) || locked) return;
+		const t = performance.now();
+		const via = nav.type === 'popstate' ? 'back' : t - scanAt < 2000 ? 'scan' : t - keyAt < 2000 ? 'key' : t - tapAt < 2000 || nav.type === 'link' ? 'tap' : 'auto';
+		try {
+			const body = JSON.stringify({ path: norm(to), from: norm(from), via });
+			if (!navigator.sendBeacon?.('/api/usage', body)) fetch('/api/usage', { method: 'POST', body, keepalive: true }).catch(() => {});
+		} catch {
+			/* tracking must never break the app */
+		}
+	});
+
 	function onkeydown(e: KeyboardEvent) {
 		unlockAudio();
 		const now = performance.now();
 		const fast = now - lastKey < 50;
 		lastKey = now;
+		// a scanner types a fast burst ending with Enter; a person presses one key
+		burst = fast ? burst + 1 : 1;
+		if (e.key === 'Enter' && burst >= 4) scanAt = now;
+		else if (!fast) keyAt = now;
 		if (ui.alert && (e.key === 'Enter' || e.key === 'Escape') && !fast && Date.now() - ui.alertAt > 600) {
 			e.preventDefault();
 			ui.alert = '';
@@ -128,7 +153,7 @@
 	}
 </script>
 
-<svelte:window {onkeydown} onpointerdown={unlockAudio} />
+<svelte:window {onkeydown} onpointerdown={() => ((tapAt = performance.now()), unlockAudio())} />
 
 {#if locked}
 	<PinLock hasOperators={me?.hasOperators ?? true} onlogin={(op) => ((me = { operator: op, hasOperators: true }), checkMe())} />

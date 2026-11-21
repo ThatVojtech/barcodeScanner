@@ -87,6 +87,7 @@
 		onKey: (k) => {
 			if (k === '1') tab = 'b2b';
 			else if (k === '2') tab = 'b2c';
+			else if (k === '3') goto('/tisk-objednavek');
 			else if (k === '0') goto('/');
 		}
 	});
@@ -105,8 +106,8 @@
 					{:else}⚠ {syncTime} Pohoda neodpověděla – zkus ⟳{/if}
 				</div>
 			</div>
-			<a href="/tisk-objednavek" class="rounded-lg px-3 py-2 text-sm font-bold {data.toPrint ? 'bg-emerald-700' : 'bg-gray-800'}"
-				>🖨{data.toPrint ? ` ${data.toPrint}` : ''}</a
+			<a href="/tisk-objednavek" class="flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-bold {data.toPrint ? 'bg-emerald-700' : 'bg-gray-800'}" title="Tisk objednávek (klávesa 3)"
+				><span class="rounded bg-black/40 px-1.5 text-xs">3</span>🖨 Tisk{data.toPrint ? ` ${data.toPrint}` : ''}</a
 			>
 			<button class="rounded-lg bg-purple-700 px-3 py-2 text-sm font-bold" disabled={syncing} onclick={sync}>
 				{syncing ? '…' : '⟳ Pohoda'}
