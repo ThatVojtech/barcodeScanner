@@ -13,6 +13,7 @@
 		ean: '<path d="M12 4 21 19.5H3z"/><path d="M12 10v4.5M12 17v.4"/>',
 		gym: '<path d="M3 10v4M6.5 7v10M17.5 7v10M21 10v4M6.5 12h11"/>',
 		bank: '<path d="M3.5 9.5 12 4l8.5 5.5M5.5 10v8M10 10v8M14 10v8M18.5 10v8M3.5 20h17"/>',
+		done: '<path d="M3.5 8 12 3.5 20.5 8v8L12 20.5 3.5 16z"/><path d="m8 12 3 3 5.5-6"/>',
 		chev: '<path d="m9 5 7 7-7 7"/>'
 	} as const;
 	export type HomeIconName = keyof typeof PATHS;

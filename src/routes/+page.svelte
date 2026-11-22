@@ -2,13 +2,14 @@
 	/**
 	 * Home screen of the scanner. The two things done all day get the big buttons (1 Vychystávání on
 	 * top, 5 Pokladna at the bottom, by the thumb); the warehouse tools sit between them in a grid;
-	 * everything used now and then is one key further under 9 Další (9 → 1 … 9 → 6).
+	 * everything used now and then is one key further under 9 Další (9 → 1 … 9 → 7).
 	 * Tisk objednávek lives inside Vychystávání (key 3 there) – the hero shows how many wait.
 	 * Scanning works on both screens: product EAN → info, position QR → the map.
 	 */
 	import '$lib/components/home/fonts.css';
 	import { onMount } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
+	import { page } from '$app/state';
 	import { useBarcodeScanner } from '$lib/scanner.svelte';
 	import { ui } from '$lib/feedback.svelte';
 	import { parseLocation } from '$lib/warehouse/layout';
@@ -21,7 +22,8 @@
 	type Item = { k: string; href: string; label: string; sub: string; icon: HomeIconName; tone: Tone };
 
 	/** the "Další" screen is open (a state of this page, key 0 closes it) */
-	let more = $state(false);
+	// /?more=1 opens it straight away – the way back from a screen that was opened from here (Hotové objednávky)
+	let more = $state(page.url.searchParams.has('more'));
 
 	const tiles = $derived<Item[]>([
 		{ k: '2', href: '/receiving', label: 'Příjemky', sub: s?.receivingOpen ? `${s.receivingOpen} ${plural(s.receivingOpen, 'rozdělaná', 'rozdělané', 'rozdělaných')}` : 'naskladnění', icon: 'recv', tone: 'teal' },
@@ -36,7 +38,8 @@
 		{ k: '3', href: '/sync', label: 'Synchronizace Pohoda', sub: 'fronta, sklad, objednávky', icon: 'sync', tone: 'teal' },
 		{ k: '4', href: '/missing-ean', label: 'Kontroly EANů a cen', sub: 'chybějící a podezřelé údaje', icon: 'ean', tone: 'yellow' },
 		...(data.gym ? [{ k: '5', href: '/gym', label: 'Fitko – karta člena', sub: 'ruční zadání karty', icon: 'gym', tone: 'green' } as Item] : []),
-		...(data.canBank ? [{ k: '6', href: '/bank', label: 'Pohyby na účtu', sub: 'příchozí platby', icon: 'bank', tone: 'orange' } as Item] : [])
+		...(data.canBank ? [{ k: '6', href: '/bank', label: 'Pohyby na účtu', sub: 'příchozí platby', icon: 'bank', tone: 'orange' } as Item] : []),
+		{ k: '7', href: '/picking?view=done&from=home', label: 'Hotové objednávky', sub: 'najít vyřízenou · platba při odběru', icon: 'done', tone: 'green' }
 	]);
 
 	function plural(n: number, one: string, few: string, many: string) {
@@ -500,6 +503,9 @@
 		.tile .ico { width: 32px; height: 32px; }
 		.lb { font-size: 18px; }
 		.sub { font-size: 13px; }
+		/* seven rows of Další fit under the system strip */
+		.row { min-height: 56px; }
+		.head .back { height: 44px; }
 	}
 	@media (max-height: 560px) {
 		.hero .name { font-size: 18px; }

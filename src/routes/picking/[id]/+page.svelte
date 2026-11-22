@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { extraIcon, extraKind, extraPrice } from '$lib/orderExtras';
+	import { extraKind, extraPrice } from '$lib/orderExtras';
 	import OrderCardPay from '$lib/components/OrderCardPay.svelte';
 	import ProductFinder from '$lib/components/ProductFinder.svelte';
 	import CustomerContact from '$lib/components/CustomerContact.svelte';
@@ -16,6 +16,9 @@
 	import { parseLocation } from '$lib/warehouse/layout';
 	import { askIfNoLocation } from '$lib/askLocation.svelte';
 	import { scanQueue } from '$lib/scanQueue';
+	import { page } from '$app/state';
+	import Icon from '$lib/ui/Icon.svelte';
+	import { PAY_UI } from '$lib/ui/pay';
 
 	let { data } = $props();
 	// svelte-ignore state_referenced_locally
@@ -29,6 +32,16 @@
 	let countValue = $state<number | null>(null);
 	let busy = $state(false);
 	let lastMsg = $state('');
+	/** the line that took the last scan / tap – outlined and scrolled into view */
+	let lastItemId = $state<number | null>(null);
+	$effect(() => {
+		if (lastItemId !== null) document.getElementById(`it-${lastItemId}`)?.scrollIntoView({ block: 'nearest' });
+	});
+	// opened from "Hotové objednávky" → 0 goes back there (only paths of the picking list are accepted)
+	const backHref = $derived.by(() => {
+		const b = page.url.searchParams.get('back') ?? '';
+		return /^\/picking\?[\w=&%.-]*$/.test(b) ? b : '/picking';
+	});
 
 	// Context menu (⋯) & swap state per order item
 	let menuItemId = $state<number | null>(null);
@@ -45,6 +58,12 @@
 	// lines not picked in full (customer gets fewer pieces)
 	const short = $derived(activeItems.filter((i) => i.pickedQty < i.requestedQty));
 	const anyPicked = $derived(activeItems.some((i) => i.pickedQty > 0));
+	// progress strip
+	const reqTotal = $derived(activeItems.reduce((s, i) => s + i.requestedQty, 0));
+	const pickedTotal = $derived(activeItems.reduce((s, i) => s + Math.min(i.pickedQty, i.requestedQty), 0));
+	const linesDone = $derived(activeItems.filter((i) => i.pickedQty >= i.requestedQty).length);
+	const lastItem = $derived(lastItemId === null ? null : (activeItems.find((i) => i.id === lastItemId) ?? null));
+	const pu = $derived(PAY_UI[payState(order).kind]);
 	let shortConfirm = $state(false);
 	let contactOpen = $state(false);
 	let shipOpen = $state(false);
@@ -86,7 +105,7 @@
 	async function scan(code: string, count = 1) {
 		if (parseLocation(code)) {
 			buzz();
-			lastMsg = `To je QR pozice ${parseLocation(code)} – pozici produktu změníš přes 📍 u položky`;
+			lastMsg = `To je QR pozice ${parseLocation(code)} – pozici produktu změníš tlačítkem pozice u položky`;
 			return;
 		}
 		// If swap mode is open for an item, scanning a barcode swaps that item automatically!
@@ -97,11 +116,12 @@
 		const r = await post({ barcode: code, count });
 		if (!r) return;
 		if (r.ok) {
-			if (queue.waiting > 1) lastMsg = `⏳ ukládám další pípnutí (${queue.waiting - 1})…`;
+			if (queue.waiting > 1) lastMsg = `ukládám další pípnutí (${queue.waiting - 1})…`;
 			ok();
 			lastCode = code;
 			lastMsg = r.message;
 			const it = r.productId ? order.items.find((i) => i.productId === r.productId) : null;
+			lastItemId = it?.id ?? null;
 			if (it)
 				askIfNoLocation(it.product, r.multiplier ?? 1, {
 					known: locMap[it.productId] ?? [],
@@ -119,7 +139,8 @@
 		if (r?.ok) {
 			ok();
 			menuItemId = null;
-			lastMsg = `✔ Odškrtnuto vše (${requestedQty} ks) · ${productName}`;
+			lastMsg = `Odškrtnuto vše (${requestedQty} ks) · ${productName}`;
+			lastItemId = itemId;
 		}
 	}
 
@@ -130,7 +151,7 @@
 			ok();
 			menuItemId = null;
 			swapItemId = null;
-			lastMsg = `🗑 Vyřazeno z objednávky: ${productName}`;
+			lastMsg = `Vyřazeno z objednávky: ${productName}`;
 		}
 	}
 
@@ -139,7 +160,8 @@
 		const r = await post({ restoreItemId: itemId });
 		if (r?.ok) {
 			ok();
-			lastMsg = `↶ Vráceno do objednávky: ${productName}`;
+			lastMsg = `Vráceno do objednávky: ${productName}`;
+			lastItemId = itemId;
 		}
 	}
 
@@ -182,6 +204,7 @@
 		if (r.ok) {
 			ok();
 			lastMsg = `${item.name}: ${r.message}`;
+			lastItemId = item.id;
 			menuItemId = null;
 		} else error(r.message);
 	}
@@ -273,7 +296,7 @@
 	// quick scans on slow Wi-Fi wait in line instead of being lost
 	const queue = scanQueue((c) => scan(c), {
 		wait: () => busy || modalOpen(),
-		onQueued: (n) => (lastMsg = `⏳ ukládám pípnutí… (${n} čeká)`)
+		onQueued: (n) => (lastMsg = `ukládám pípnutí… (${n} čeká)`)
 	});
 	useBarcodeScanner({
 		onScan: (c) => {
@@ -284,7 +307,20 @@
 		onKey: (k) => {
 			if (swapItemId !== null) return;
 			if (k === '*' && lastCode) countPrompt = true;
-			else if (k === '0') goto('/picking');
+			else if (k === '0') goto(backHref);
+			// the four big buttons under the header
+			else if (k === '1') printOpen = true;
+			else if (k === '2') trackOpen = true;
+			else if (k === '3') contactOpen = true;
+			else if (k === '4' && data.cardEnabled) cardOpen = true;
+		}
+	});
+	// print sheet (opened by 1): 0 closes it
+	useBarcodeScanner({
+		onScan: () => {},
+		enabled: () => printOpen && !labelsOpen && !shipOpen,
+		onKey: (k) => {
+			if (k === '0' || k === 'Escape') printOpen = false;
 		}
 	});
 	// quantity window: the number keys pick the count, 0 = back
@@ -303,337 +339,268 @@
 		if (r?.ok) {
 			ok();
 			menuItemId = null;
-			lastMsg = `↺ Vynulováno (0/${it.requestedQty}) · ${it.product.name}`;
+			lastMsg = `Vynulováno (0/${it.requestedQty}) · ${it.product.name}`;
+			lastItemId = it.id;
 		} else if (r) error(r.message);
 	}
 </script>
 
-<div class="flex flex-1 flex-col gap-1.5 p-2">
-	<div class="flex items-center gap-2 border-b border-gray-800 pb-1.5">
-		<a href="/picking" class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black">←</a>
-		<div class="min-w-0 flex-1">
-			<div class="flex items-center gap-1.5">
-				<span class="text-base font-black">{order.orderNumber}</span>
-				{#if order.customerIco}
-					<span class="rounded bg-blue-950 px-1.5 py-0.5 font-mono text-[10px] font-bold text-blue-300">
-						IČO {order.customerIco}
-					</span>
+<div class="ui screen">
+	<header class="hdr">
+		<a href={backHref} class="back" aria-label="Zpět"><Icon name="back" /><span class="kc">0</span></a>
+		<div class="tt">
+			<h1>{order.orderNumber}</h1>
+			<div class="sub"><Icon name="user" /><span>{order.customerName}</span></div>
+		</div>
+		<span class="chip t-{pu.tone}" class:solid={pu.solid}><Icon name={pu.icon} />{pay.label}</span>
+	</header>
+
+	<!-- everything under the header scrolls; the progress strip sticks, the bottom bar stays -->
+	<div class="scroll">
+		{#if order.customerIco || order.extraLines?.length || pay.kind === 'unpaid' || pay.kind === 'unknown'}
+			<div class="facts">
+				{#if pay.kind === 'unpaid' || pay.kind === 'unknown'}
+					<div class="banner solid {pay.kind === 'unpaid' ? 't-danger' : 't-warn'}">
+						<Icon name={pu.icon} />
+						<div>
+							<b>{pay.kind === 'unpaid' ? 'NEZAPLACENO – zatím nebalit' : 'Platba neověřená'}</b>
+							{order.paymentType ?? ''}{pay.kind === 'unpaid' ? ' · až přijde platba, do 5 min se to v seznamu objednávek změní na zelené' : ' · zkontroluj v Shoptetu'}
+						</div>
+					</div>
 				{/if}
-				<span class="rounded px-1.5 py-0.5 text-[10px] font-black {pay.tone}">{pay.icon} {pay.label}</span>
+				{#if order.customerIco}
+					<div class="chips"><span class="chip t-info">IČO {order.customerIco}</span></div>
+				{/if}
+				{#each order.extraLines ?? [] as l (l.id)}
+					{@const kind = extraKind(l)}
+					<div class="meta" style:color={kind === 'delivery' ? 'var(--ink2)' : undefined}>
+						<Icon name={kind === 'delivery' ? 'truck' : kind === 'payment' ? 'card' : 'tag'} /><span>{l.text}{extraPrice(l)}</span>
+					</div>
+				{/each}
 			</div>
-			<div class="truncate text-xs text-gray-300">👤 {order.customerName}</div>
-			{#if order.extraLines?.length}
-				<div class="mt-0.5 flex flex-wrap gap-1">
-					{#each order.extraLines as l (l.id)}
-						<span
-							class="rounded px-1.5 py-0.5 text-[11px] font-bold {extraKind(l) === 'delivery'
-								? 'bg-sky-900/70 text-sky-200'
-								: 'bg-gray-800 text-gray-300'}">{extraIcon(l)} {l.text}{extraPrice(l)}</span
-						>
-					{/each}
+		{/if}
+
+		<!-- big buttons (keys 1–4): each opens its own choices -->
+		<div class="acts">
+			<button type="button" class="atile t-acc" onclick={() => (printOpen = true)}>
+				<span class="kc sm">1</span><Icon name="print" /><b>Tisk</b>
+				<span>{shipCount ? 'štítek ✓' : carrier.kind === 'pickup' ? 'popisky' : 'štítek · popisky'}</span>
+			</button>
+			<button type="button" class="atile {carrier.kind === 'packeta' ? 't-danger' : carrier.kind === 'gls' ? 't-info' : ''}" onclick={() => (trackOpen = true)}>
+				<span class="kc sm">2</span><Icon name={carrier.kind === 'packeta' ? 'box' : carrier.kind === 'pickup' ? 'store' : 'truck'} /><b>Zásilka</b>
+				<span>{carrier.kind === 'packeta' ? 'Zásilkovna' : carrier.kind === 'gls' ? 'GLS' : carrier.kind === 'pickup' ? 'osobní odběr' : 'kde je?'}</span>
+			</button>
+			<button type="button" class="atile" onclick={() => (contactOpen = true)}>
+				<span class="kc sm">3</span><Icon name="user" /><b>Zákazník</b>
+				<span>kontakt</span>
+			</button>
+			{#if data.cardEnabled}
+				<button type="button" class="atile {cardPaid ? 't-ok' : 't-info'}" onclick={() => (cardOpen = true)}>
+					<span class="kc sm">4</span><Icon name="card" /><b>Platba</b>
+					<span>{cardPaid ? `zaplaceno ${cardPaid.amount} Kč` : 'kartou'}</span>
+				</button>
+			{/if}
+		</div>
+
+		<div class="stick">
+			{#if lastMsg}
+				<div class="msg"><span>{lastMsg}</span>{#if lastItem}<b>{lastItem.pickedQty}/{lastItem.requestedQty}</b>{/if}</div>
+			{/if}
+			{#if activeItems.length}
+				<div class="pbar"><i style="width: {reqTotal ? Math.round((pickedTotal / reqTotal) * 100) : 0}%"></i></div>
+				<div class="pline">
+					<span><b>{pickedTotal}/{reqTotal}</b> ks · hotovo {linesDone} z {activeItems.length} pol.</span>
+					{#if lastCode && !locked}<span class="keyhint"><span class="kc sm">*</span>zadat počet</span>{/if}
 				</div>
+			{/if}
+		</div>
+
+		<div class="list">
+			{#each activeItems as it (it.id)}
+				{@const full = it.pickedQty >= it.requestedQty}
+				{@const menuOpen = menuItemId === it.id}
+				{@const swapOpen = swapItemId === it.id}
+				<div id="it-{it.id}" class="irow {full ? 'is-full' : it.pickedQty > 0 ? 'is-part' : ''}" class:is-last={lastItemId === it.id}>
+					<!-- the counter is the "change the count" button -->
+					<button type="button" class="qty" title="Změnit počet" disabled={locked} onclick={() => openQty(it)}>
+						{#if full}<Icon name="check" />{/if}
+						<b>{it.pickedQty}/{it.requestedQty}</b>
+						<span>ks</span>
+					</button>
+					<div class="bd">
+						<div class="nm">{it.product.name}</div>
+						{#if it.originalProduct}
+							<div class="swapnote">Záměna za: <s>{it.originalProduct.code} – {it.originalProduct.name}</s></div>
+						{/if}
+						<div class="ft">
+							<span class="code">{it.product.code}</span>
+							<button type="button" class="loc" class:none={!locMap[it.productId]?.length} title="Pozice produktu" onclick={() => openLoc(it.product)}>
+								<Icon name="pin" />{locMap[it.productId]?.length ? locMap[it.productId].map((l) => l.location).join(' · ') : 'pozice?'}
+							</button>
+							<span class="sp"></span>
+							{#if !locked}
+								{#if !full}
+									<button type="button" class="btn sm tone t-ok" title="Zakliknout celý počet jako vychystaný" onclick={() => fillWholeLine(it.id, it.product.name, it.requestedQty)}>
+										<Icon name="check" />Vše
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn sm icon {menuOpen ? 'tone t-acc' : 'quiet'}"
+									title="Možnosti položky (zaměnit / odstranit)"
+									aria-label="Možnosti položky (zaměnit / odstranit)"
+									onclick={() => toggleMenu(it.id)}
+								>
+									<Icon name="dots" />
+								</button>
+							{/if}
+						</div>
+					</div>
+
+					<!-- options of the line (⋯) -->
+					{#if menuOpen && !locked}
+						<div class="menu">
+							<button type="button" class="btn sm {swapOpen ? 'primary' : 'tone t-acc'}" onclick={() => openSwapMode(it.id)}>
+								<Icon name="swap" /><span>Zaměnit produkt</span>
+							</button>
+							<button type="button" class="btn sm tone t-danger" onclick={() => removeLine(it.id, it.product.name)}>
+								<Icon name="trash" /><span>Odstranit</span>
+							</button>
+							{#if it.originalProduct}
+								<button type="button" class="btn sm wide" onclick={() => revertSwapLine(it.id)}>
+									<Icon name="undo" /><span>Původní ({it.originalProduct.code})</span>
+								</button>
+							{/if}
+							<button type="button" class="btn sm" class:wide={it.pickedQty <= 0} onclick={() => openQty(it)}>
+								<Icon name="edit" /><span>Počet ({it.pickedQty}/{it.requestedQty})</span>
+							</button>
+							{#if it.pickedQty > 0}
+								<button type="button" class="btn sm quiet" onclick={() => resetLine(it)}>
+									<Icon name="reset" /><span>Vynulovat (0/{it.requestedQty})</span>
+								</button>
+							{/if}
+
+							<!-- swap: scan the new product's barcode OR find it by name / code -->
+							{#if swapOpen}
+								<div class="wide swap">
+									<div class="swaphead">
+										<Icon name="scan" /><span>Pípni EAN nového produktu NEBO vyhledej:</span>
+										<button type="button" class="btn sm icon quiet" aria-label="Zavřít záměnu" onclick={() => (swapItemId = null)}><Icon name="close" /></button>
+									</div>
+									<label class="field" style="flex: none">
+										<Icon name="search" />
+										<input placeholder="Název, kód nebo EAN náhrady" aria-label="Hledat název, kód nebo EAN náhradního produktu" bind:value={swapQuery} />
+									</label>
+									<div class="max-h-72 overflow-auto rounded-lg">
+										<ProductFinder query={swapQuery} showRecent={false} barcodes onpick={(p) => swapByProduct(it.id, p.id)} />
+									</div>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				</div>
+			{/each}
+
+			<!-- removed lines (deleted from the order in Pohoda) -->
+			{#if removedItems.length > 0}
+				<div class="cap t-danger">Vyřazeno z objednávky (v Pohodě se smaže):</div>
+				{#each removedItems as rm (rm.id)}
+					<div class="irow is-removed">
+						<div class="bd">
+							<div class="nm">{(rm.originalProduct ?? rm.product).name}</div>
+							<div class="ft">
+								<span class="code">{(rm.originalProduct ?? rm.product).code} · {rm.requestedQty} ks · vyřazeno</span>
+								<span class="sp"></span>
+								{#if !locked}
+									<button type="button" class="btn sm quiet" onclick={() => restoreLine(rm.id, (rm.originalProduct ?? rm.product).name)}>
+										<Icon name="undo" />Vrátit
+									</button>
+								{/if}
+							</div>
+						</div>
+					</div>
+				{/each}
 			{/if}
 		</div>
 	</div>
 
-	{#if pay.kind === 'unpaid' || pay.kind === 'unknown'}
-		<div class="rounded-xl px-3 py-2.5 text-center {pay.kind === 'unpaid' ? 'bg-red-600 text-white' : 'bg-amber-600 text-black'}">
-			<div class="text-lg font-black">{pay.icon} {pay.kind === 'unpaid' ? 'NEZAPLACENO – zatím nebalit' : 'Platba neověřená'}</div>
-			<div class="text-xs font-bold opacity-90">{order.paymentType ?? ''}{pay.kind === 'unpaid' ? ' · až přijde platba, do 5 min se to v seznamu objednávek změní na zelené' : ' · zkontroluj v Shoptetu'}</div>
-		</div>
-	{/if}
-	<!-- big buttons: each opens its own choices -->
-	<div class="grid gap-1.5 {data.cardEnabled ? 'grid-cols-4' : 'grid-cols-3'}">
-		<button class="flex flex-col items-center justify-center rounded-xl bg-violet-700 px-1 py-2 active:scale-95" onclick={() => (printOpen = true)}>
-			<span class="text-2xl leading-none">🖨</span>
-			<span class="text-sm font-black">Tisk</span>
-			<span class="text-[10px] leading-tight text-violet-200">{shipCount ? 'štítek ✔' : carrier.kind === 'pickup' ? 'popisky' : 'štítek · popisky'}</span>
-		</button>
-		<button
-			class="flex flex-col items-center justify-center rounded-xl px-1 py-2 active:scale-95 {carrier.kind === 'packeta' ? 'bg-red-700' : carrier.kind === 'gls' ? 'bg-sky-700' : 'bg-gray-700'}"
-			onclick={() => (trackOpen = true)}
-		>
-			<span class="text-2xl leading-none">{carrier.kind === 'packeta' ? '📦' : carrier.kind === 'pickup' ? '🏪' : '🚚'}</span>
-			<span class="text-sm font-black">Zásilka</span>
-			<span class="max-w-full truncate text-[10px] leading-tight text-white/80"
-				>{carrier.kind === 'packeta' ? 'Zásilkovna' : carrier.kind === 'gls' ? 'GLS' : carrier.kind === 'pickup' ? 'osobní odběr' : 'kde je?'}</span
-			>
-		</button>
-		<button class="flex flex-col items-center justify-center rounded-xl bg-gray-700 px-1 py-2 active:scale-95" onclick={() => (contactOpen = true)}>
-			<span class="text-2xl leading-none">👤</span>
-			<span class="text-sm font-black">Zákazník</span>
-			<span class="text-[10px] leading-tight text-gray-300">kontakt</span>
-		</button>
-		{#if data.cardEnabled}
-			<button class="flex flex-col items-center justify-center rounded-xl px-1 py-2 active:scale-95 {cardPaid ? 'bg-emerald-800' : 'bg-indigo-700'}" onclick={() => (cardOpen = true)}>
-				<span class="text-2xl leading-none">💳</span>
-				<span class="text-sm font-black">Platba</span>
-				<span class="text-[10px] leading-tight text-white/80">{cardPaid ? `zaplaceno ${cardPaid.amount} Kč` : 'kartou'}</span>
-			</button>
-		{/if}
-	</div>
-
-	{#if lastMsg}
-		<div class="rounded bg-gray-900 px-2 py-1 text-xs text-emerald-300">
-			{lastMsg} <span class="text-gray-500">· [*] = zadat počet</span>
-		</div>
-	{/if}
-
-	<div class="flex flex-1 flex-col gap-1.5 overflow-auto">
-		{#each activeItems as it (it.id)}
-			{@const full = it.pickedQty >= it.requestedQty}
-			{@const menuOpen = menuItemId === it.id}
-			{@const swapOpen = swapItemId === it.id}
-			<div
-				class="flex flex-col rounded-xl {full
-					? 'bg-emerald-900/80 ring-1 ring-emerald-500/50'
-					: it.pickedQty > 0
-						? 'bg-amber-900/70'
-						: 'bg-gray-900'}"
-			>
-				<!-- Main item row -->
-				<div class="flex items-center gap-1.5 p-2">
-					<div class="min-w-0 flex-1">
-						<div class="text-xs font-bold leading-snug text-white">{it.product.name}</div>
-						<div class="flex flex-wrap items-center gap-1.5 text-[10px] text-gray-300">
-							<span class="font-mono font-semibold">{it.product.code}</span>
-							<button
-								type="button"
-								class="rounded px-1.5 py-0.5 font-mono font-black {locMap[it.productId]?.length ? 'bg-teal-800 text-teal-100' : 'bg-gray-800 text-gray-400'}"
-								onclick={() => openLoc(it.product)}
-								>📍 {locMap[it.productId]?.length ? locMap[it.productId].map((l) => l.location).join(' · ') : '?'}</button
-							>
-							{#if it.originalProduct}
-								<span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-semibold text-amber-300">
-									🔄 Záměna za: <span class="line-through">{it.originalProduct.code} – {it.originalProduct.name}</span>
-								</span>
-							{/if}
-						</div>
-					</div>
-
-					<button
-						type="button"
-						class="rounded-lg px-2 py-2 text-lg font-black whitespace-nowrap {locked ? '' : 'bg-black/30 active:bg-black/60'}"
-						title="Změnit počet"
-						disabled={locked}
-						onclick={() => openQty(it)}
-					>
-						{it.pickedQty}/{it.requestedQty}
-					</button>
-
-					{#if !locked}
-						{#if !full}
-							<button
-								type="button"
-								class="rounded-lg bg-emerald-600 px-3 py-2.5 text-sm font-black text-white active:scale-95"
-								title="Zakliknout celý počet jako vychystaný"
-								onclick={() => fillWholeLine(it.id, it.product.name, it.requestedQty)}
-							>
-								✔ Vše
-							</button>
-						{/if}
-						<button
-							type="button"
-							class="rounded-lg px-3.5 py-2 text-xl leading-none font-black transition {menuOpen
-								? 'bg-amber-500 text-black'
-								: 'bg-black/40 text-gray-300'}"
-							title="Možnosti položky (zaměnit / odstranit)"
-							onclick={() => toggleMenu(it.id)}
-						>
-							⋯
-						</button>
-					{/if}
-				</div>
-
-				<!-- Expandable context menu under the item (3 dots) -->
-				{#if menuOpen && !locked}
-					<div class="flex flex-col gap-1.5 border-t border-white/10 bg-black/50 p-2 rounded-b-xl">
-						<div class="flex flex-wrap gap-1.5">
-							<button
-								type="button"
-								class="flex flex-1 items-center justify-center gap-1 rounded-lg px-3 py-3 text-sm font-bold transition {swapOpen
-									? 'bg-amber-500 text-black'
-									: 'bg-blue-700 text-white'}"
-								onclick={() => openSwapMode(it.id)}
-							>
-								🔄 Zaměnit produkt
-							</button>
-
-							<button
-								type="button"
-								class="flex items-center justify-center gap-1 rounded-lg bg-rose-700 px-3 py-3 text-sm font-bold text-white"
-								onclick={() => removeLine(it.id, it.product.name)}
-							>
-								🗑 Odstranit
-							</button>
-
-							{#if it.originalProduct}
-								<button
-									type="button"
-									class="rounded-lg bg-gray-700 px-3 py-3 text-sm font-bold text-gray-200"
-									onclick={() => revertSwapLine(it.id)}
-								>
-									↶ Původní ({it.originalProduct.code})
-								</button>
-							{/if}
-
-							<button
-								type="button"
-								class="rounded-lg bg-gray-700 px-3 py-3 text-sm font-bold text-white"
-								onclick={() => openQty(it)}
-							>
-								✎ Počet ({it.pickedQty}/{it.requestedQty})
-							</button>
-
-							{#if it.pickedQty > 0}
-								<button
-									type="button"
-									class="rounded-lg bg-gray-800 px-3 py-3 text-sm font-bold text-gray-300"
-									onclick={() => resetLine(it)}
-								>
-									↺ Vynulovat (0/{it.requestedQty})
-								</button>
-							{/if}
-						</div>
-
-						<!-- Swap panel: scan barcode OR search by name/code -->
-						{#if swapOpen}
-							<div class="mt-0.5 flex flex-col gap-1.5 rounded-lg border border-amber-500/40 bg-gray-950 p-2">
-								<div class="flex items-center justify-between text-[11px] font-bold text-amber-300">
-									<span>📷 Pípni EAN nového produktu NEBO vyhledej:</span>
-									<button
-										type="button"
-										class="text-xs text-gray-400 px-1"
-										onclick={() => (swapItemId = null)}
-									>
-										✕
-									</button>
-								</div>
-								<input
-									class="w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1.5 text-xs text-white placeholder-gray-500"
-									placeholder="Hledat název, kód nebo EAN náhradního produktu…"
-									bind:value={swapQuery}
-								/>
-								<div class="max-h-72 overflow-auto rounded-lg">
-									<ProductFinder query={swapQuery} showRecent={false} barcodes onpick={(p) => swapByProduct(it.id, p.id)} />
-								</div>
-							</div>
-						{/if}
-					</div>
-				{/if}
-			</div>
-		{/each}
-
-		<!-- Removed items (vyřazené z objednávky -> smažou se v Pohodě) -->
-		{#if removedItems.length > 0}
-			<div class="mt-1 text-[10px] font-bold uppercase tracking-wider text-rose-400">
-				Vyřazeno z objednávky (v Pohodě se smaže):
-			</div>
-			{#each removedItems as rm (rm.id)}
-				<div class="flex items-center gap-2 rounded-xl border border-rose-900/50 bg-rose-950/20 p-2 opacity-75">
-					<div class="min-w-0 flex-1">
-						<div class="text-xs font-bold line-through text-gray-400">
-							{(rm.originalProduct ?? rm.product).name}
-						</div>
-						<div class="text-[10px] text-rose-300">
-							<span class="font-mono">{(rm.originalProduct ?? rm.product).code}</span> · {rm.requestedQty} ks · 🗑 Vyřazeno
-						</div>
-					</div>
-					{#if !locked}
-						<button
-							type="button"
-							class="rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold text-gray-200"
-							onclick={() => restoreLine(rm.id, (rm.originalProduct ?? rm.product).name)}
-						>
-							↶ Vrátit
-						</button>
-					{/if}
-				</div>
-			{/each}
-		{/if}
-	</div>
-
 	{#if done && !locked}
-		<button class="btn mt-auto bg-emerald-600 py-3.5 text-lg font-black" disabled={busy} onclick={openFinish}>
-			✔ Dokončit → výdejka
-		</button>
+		<div class="abar">
+			<button type="button" class="btn primary grow" disabled={busy} onclick={openFinish}><Icon name="check" />Dokončit → výdejka</button>
+		</div>
 	{:else if anyPicked && !locked}
-		<button class="btn mt-auto bg-amber-600 py-3 text-base font-black text-black" disabled={busy} onclick={openFinish}>
-			✔ Dokončit s chybějícími kusy ({short.length})
-		</button>
+		<div class="abar">
+			<button type="button" class="btn tone t-warn grow" disabled={busy} onclick={openFinish}><Icon name="check" />Dokončit s chybějícími kusy ({short.length})</button>
+		</div>
 	{:else if locked}
-		<div class="mt-auto rounded bg-gray-800 p-2.5 text-center text-xs">
-			Odesláno do Pohody · {order.pohodaNote}
+		<div class="abar"><div class="note">Odesláno do Pohody · {order.pohodaNote}</div></div>
+	{:else if activeItems.length}
+		<!-- nothing scanned yet: say what the next step is -->
+		<div class="abar">
+			<div class="guide"><Icon name="scan" /><span><b>Pípni zboží</b>zbývá {reqTotal - pickedTotal} ks</span></div>
 		</div>
 	{/if}
 </div>
 
 {#if countPrompt}
-	<form class="fixed inset-0 z-30 flex flex-col justify-center gap-3 bg-gray-950 p-4" onsubmit={submitCount}>
-		<div class="text-base font-bold">Kolik balení celkem? (kód {lastCode}, 1 už započteno)</div>
-		<!-- svelte-ignore a11y_autofocus -->
-		<input
-			class="inp text-center text-3xl font-black"
-			type="number"
-			min="1"
-			inputmode="numeric"
-			bind:value={countValue}
-			autofocus
-			onkeydown={(e) => e.key === 'Escape' && (countPrompt = false)}
-		/>
-		<button class="btn bg-green-600">OK</button>
-		<button type="button" class="btn bg-gray-700" onclick={() => (countPrompt = false)}>Zrušit</button>
-	</form>
+	<div class="ui">
+		<form class="dlg" style="justify-content: center" onsubmit={submitCount}>
+			<h2>Kolik balení celkem?</h2>
+			<p>kód {lastCode}, 1 už započteno</p>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input class="numinp" type="number" min="1" inputmode="numeric" bind:value={countValue} autofocus onkeydown={(e) => e.key === 'Escape' && (countPrompt = false)} />
+			<button class="btn primary">OK</button>
+			<button type="button" class="btn quiet" onclick={() => (countPrompt = false)}>Zrušit</button>
+		</form>
+	</div>
 {/if}
 
 {#if printOpen}
-	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="fixed inset-0 z-30 flex flex-col justify-end bg-black/70" onclick={() => (printOpen = false)}>
+	<div class="ui">
 		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-		<div class="flex flex-col gap-2 rounded-t-2xl bg-gray-900 p-3 pb-4" onclick={(e) => e.stopPropagation()}>
-			<div class="text-lg font-black">🖨 Tisk · {order.orderNumber}</div>
-			{#if unpaidBlock}
-				<div class="rounded-xl bg-red-600 px-3 py-2 text-sm font-black text-white">⛔ NEZAPLACENO – štítek dopravce zatím nedělej, počkej na platbu</div>
-			{/if}
-			{#if carrier.kind === 'pickup'}
-				<div class="rounded-xl bg-gray-800 px-4 py-4 text-base font-black text-gray-300">🏪 Osobní odběr – štítek dopravce se netiskne</div>
-			{:else if data.glsEnabled || data.packetaEnabled}
+		<div class="scrim" onclick={() => (printOpen = false)}>
+			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+			<div class="sheet" onclick={(e) => e.stopPropagation()}>
+				<h2>Tisk · {order.orderNumber}</h2>
+				{#if unpaidBlock}
+					<div class="banner solid t-danger"><Icon name="ban" /><div><b>NEZAPLACENO</b>štítek dopravce zatím nedělej, počkej na platbu</div></div>
+				{/if}
+				{#if carrier.kind === 'pickup'}
+					<div class="opt plain"><span class="ico"><Icon name="store" /></span><span class="tx"><b>Osobní odběr</b><span>štítek dopravce se netiskne</span></span></div>
+				{:else if data.glsEnabled || data.packetaEnabled}
+					<button
+						type="button"
+						class="opt {shipCount ? 't-ok' : carrier.kind === 'packeta' ? 't-danger' : carrier.kind === 'gls' ? 't-info' : ''}"
+						onclick={() => {
+							printOpen = false;
+							shipOpen = true;
+						}}
+					>
+						<span class="ico"><Icon name={carrier.kind === 'packeta' ? 'box' : 'truck'} /></span>
+						<span class="tx">
+							<b>{carrier.kind === 'packeta' ? 'Štítek Zásilkovna' : carrier.kind === 'gls' ? 'Štítek GLS' : 'Štítek dopravce'}</b>
+							<span>{shipCount ? '✓ hotový – vytisknout znovu / zrušit' : 'vytvořit zásilku a vytisknout'}</span>
+						</span>
+						<Icon name="chev" />
+					</button>
+				{/if}
 				<button
-					class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {shipCount
-						? 'bg-emerald-800'
-						: carrier.kind === 'packeta'
-							? 'bg-red-700'
-							: carrier.kind === 'gls'
-								? 'bg-sky-700'
-								: 'bg-gray-700'}"
+					type="button"
+					class="opt {data.labelCount || data.labelCountSk ? 't-warn' : ''}"
 					onclick={() => {
 						printOpen = false;
-						shipOpen = true;
+						labelsOpen = true;
 					}}
 				>
-					<span class="text-3xl">{carrier.kind === 'packeta' ? '📦' : '🚚'}</span>
-					<span class="flex-1"
-						>{carrier.kind === 'packeta' ? 'Štítek Zásilkovna' : carrier.kind === 'gls' ? 'Štítek GLS' : 'Štítek dopravce'}
-						<span class="block text-xs font-bold opacity-80">{shipCount ? '✔ hotový – vytisknout znovu / zrušit' : 'vytvořit zásilku a vytisknout'}</span></span
-					>
+					<span class="ico"><Icon name="tag" /></span>
+					<span class="tx">
+						<b>Popisky CZ / SK</b>
+						<span>{data.labelCount || data.labelCountSk ? `popisek má: CZ ${data.labelCount} · SK ${data.labelCountSk} produktů` : 'vybrat / přiřadit popisek'}</span>
+					</span>
+					<Icon name="chev" />
 				</button>
-			{/if}
-			<button
-				class="flex items-center gap-3 rounded-xl px-4 py-4 text-left text-base font-black active:scale-[0.98] {data.labelCount || data.labelCountSk ? 'bg-amber-500 text-black' : 'bg-gray-700'}"
-				onclick={() => {
-					printOpen = false;
-					labelsOpen = true;
-				}}
-			>
-				<span class="text-3xl">🏷</span>
-				<span class="flex-1"
-					>Popisky 🇨🇿 CZ / 🇸🇰 SK
-					<span class="block text-xs font-bold opacity-80"
-						>{data.labelCount || data.labelCountSk ? `popisek má: CZ ${data.labelCount} · SK ${data.labelCountSk} produktů` : 'vybrat / přiřadit popisek'}</span
-					></span
-				>
-			</button>
-			<button class="rounded-xl bg-gray-800 py-3.5 text-base font-black" onclick={() => (printOpen = false)}>Zavřít</button>
+				<button type="button" class="btn quiet" onclick={() => (printOpen = false)}>Zavřít</button>
+			</div>
 		</div>
 	</div>
 {/if}
@@ -652,105 +619,100 @@
 {/if}
 
 {#if shortConfirm}
-	<div class="fixed inset-0 z-30 flex flex-col gap-3 bg-gray-950 p-4">
-		{#if finishResult}
-			{#if finishResult.vydejka}
-				<div class="text-6xl">✅</div>
-				<div class="text-xl font-black">Výdejka {finishResult.vydejka} je v Pohodě</div>
-				<div class="text-sm text-gray-300">{order.orderNumber} · {cur}</div>
-				{#each finishResult.warnings ?? [] as w (w)}<div class="rounded-lg bg-amber-900/70 px-3 py-2 text-sm font-bold text-amber-100">⚠ {w}</div>{/each}
+	<div class="ui">
+		<div class="dlg">
+			{#if finishResult}
+				{#if finishResult.vydejka}
+					<span style="color: var(--ok)"><Icon name="check" size={56} stroke={2.2} /></span>
+					<h2>Výdejka {finishResult.vydejka} je v Pohodě</h2>
+					<p>{order.orderNumber} · {cur}</p>
+					{#each finishResult.warnings ?? [] as w (w)}<div class="banner t-warn"><Icon name="warn" /><div>{w}</div></div>{/each}
+				{:else}
+					<span style="color: var(--warn)"><Icon name="hourglass" size={56} /></span>
+					<h2>Dokončeno, výdejka zatím nevznikla</h2>
+					<div class="banner t-warn"><Icon name="warn" /><div>{finishResult.error}</div></div>
+					<p>Objednávka čeká ve frontě na Synchronizaci – odtud se výdejka pošle znovu.</p>
+				{/if}
+				<div class="end"><button type="button" class="btn primary" onclick={() => goto('/picking')}>OK – zpět na objednávky</button></div>
 			{:else}
-				<div class="text-6xl">⏳</div>
-				<div class="text-xl font-black">Dokončeno, výdejka zatím nevznikla</div>
-				<div class="rounded-lg bg-amber-900/70 px-3 py-2 text-sm text-amber-100">{finishResult.error}</div>
-				<div class="text-sm text-gray-300">Objednávka čeká ve frontě na Synchronizaci – odtud se výdejka pošle znovu.</div>
-			{/if}
-			<button class="btn mt-auto bg-emerald-700 py-4 text-lg font-black" onclick={() => goto('/picking')}>OK – zpět na objednávky</button>
-		{:else}
-			<div class="text-lg font-black">{short.length ? 'Dokončit s chybějícími kusy?' : 'Dokončit a vytvořit výdejku?'}</div>
-			{#if short.length}
-				<div class="text-xs text-gray-300">Zákazník dostane jen to, co je vychystané. Tyhle položky nebudou kompletní:</div>
-				<div class="flex max-h-[40vh] flex-col gap-1 overflow-auto">
-					{#each short as it (it.id)}
-						<div class="rounded-lg bg-amber-950/60 px-2.5 py-1.5 text-xs">
-							<div class="font-bold text-white">{it.product.name}</div>
-							<div class="text-amber-300">
-								{it.pickedQty === 0 ? 'nevydá se vůbec' : `vydá se ${it.pickedQty} z ${it.requestedQty} ks`} · chybí {it.requestedQty - it.pickedQty} ks
+				<h2>{short.length ? 'Dokončit s chybějícími kusy?' : 'Dokončit a vytvořit výdejku?'}</h2>
+				{#if short.length}
+					<p>Zákazník dostane jen to, co je vychystané. Tyhle položky nebudou kompletní:</p>
+					<div class="shortlist">
+						{#each short as it (it.id)}
+							<div class="banner t-warn">
+								<div>
+									<b style="color: var(--ink)">{it.product.name}</b>
+									{it.pickedQty === 0 ? 'nevydá se vůbec' : `vydá se ${it.pickedQty} z ${it.requestedQty} ks`} · chybí {it.requestedQty - it.pickedQty} ks
+								</div>
 							</div>
-						</div>
-					{/each}
-				</div>
-				<div class="text-[11px] text-gray-400">
-					Výdejka vydá jen vychystané kusy a tyto řádky se v Pohodě označí jako vyřízené – chybějící kusy se později nedodávají.
-					{#if short.some((i) => i.pickedQty === 0)}Řádky s 0 ks zůstanou v Pohodě otevřené; když je zákazník nechce, dej u nich ⋯ → Odstranit.{/if}
+						{/each}
+					</div>
+					<p>
+						Výdejka vydá jen vychystané kusy a tyto řádky se v Pohodě označí jako vyřízené – chybějící kusy se později nedodávají.
+						{#if short.some((i) => i.pickedQty === 0)}Řádky s 0 ks zůstanou v Pohodě otevřené; když je zákazník nechce, dej u nich ⋯ → Odstranit.{/if}
+					</p>
+				{/if}
+				<div class="end">
+					<div class="cap" style="margin: 0 2px">Měna výdejky</div>
+					<div class="seg" role="tablist" aria-label="Měna výdejky">
+						{#each ['CZK', 'EUR'] as const as c (c)}
+							<button type="button" role="tab" aria-selected={cur === c} onclick={() => (cur = c)}>{c}</button>
+						{/each}
+					</div>
+					<p style:color={cur !== curSuggested ? 'var(--warn)' : undefined} style:font-weight={cur !== curSuggested ? 600 : undefined}>
+						{cur !== curSuggested ? `Navrženo ${curSuggested} (${curWhy})` : `Navrženo: ${curWhy}`}{cur === 'EUR' ? ' · ceny v eurech, kurz ČNB dne' : ''}
+					</p>
+					{#if unpaidBlock}
+						<button type="button" class="confirm" aria-pressed={unpaidOk} onclick={() => (unpaidOk = !unpaidOk)}>
+							<span class="box"><Icon name="check" /></span>
+							<span><b>Objednávka je NEZAPLACENÁ – přesto ji opravdu chci dokončit</b>Zapíše se do historie, kdo to potvrdil.</span>
+						</button>
+					{/if}
+					<button type="button" class="btn {short.length ? 'tone t-warn' : 'primary'}" disabled={busy || (unpaidBlock && !unpaidOk)} onclick={complete}>
+						{#if busy}Vytvářím výdejku…{:else}<Icon name="check" />Dokončit a vytvořit výdejku{/if}
+					</button>
+					<button type="button" class="btn quiet" disabled={busy} onclick={() => (shortConfirm = false)}>Zpět</button>
 				</div>
 			{/if}
-			<div class="mt-auto flex flex-col gap-1.5">
-				<div class="text-sm font-bold">Měna výdejky</div>
-				<div class="grid grid-cols-2 gap-2">
-					{#each ['CZK', 'EUR'] as const as c (c)}
-						<button
-							class="rounded-xl py-3.5 text-xl font-black {cur === c ? 'bg-sky-600 text-white ring-2 ring-white' : 'bg-gray-800 text-gray-400'}"
-							onclick={() => (cur = c)}>{c === 'CZK' ? '🇨🇿 CZK' : '🇸🇰 EUR'}</button
-						>
-					{/each}
-				</div>
-				<div class="text-xs {cur !== curSuggested ? 'font-bold text-amber-300' : 'text-gray-400'}">
-					{cur !== curSuggested ? `⚠ Navrženo ${curSuggested} (${curWhy})` : `Navrženo: ${curWhy}`}{cur === 'EUR' ? ' · ceny v eurech, kurz ČNB dne' : ''}
-				</div>
-			</div>
-			{#if unpaidBlock}
-				<button
-					class="rounded-xl border-2 px-3 py-3 text-left text-sm font-black {unpaidOk ? 'border-red-400 bg-red-700 text-white' : 'border-red-600 bg-red-950 text-red-200'}"
-					onclick={() => (unpaidOk = !unpaidOk)}
-				>
-					<span class="mr-1 text-lg">{unpaidOk ? '☑' : '☐'}</span> ⛔ Objednávka je NEZAPLACENÁ – přesto ji opravdu chci dokončit
-					<span class="block text-[11px] font-bold opacity-80">Zapíše se do historie, kdo to potvrdil.</span>
-				</button>
-			{/if}
-			<button
-				class="btn py-4 text-lg font-black {short.length ? 'bg-amber-600 text-black' : 'bg-emerald-600'}"
-				disabled={busy || (unpaidBlock && !unpaidOk)}
-				onclick={complete}
-			>
-				{busy ? '⏳ Vytvářím výdejku…' : '✔ Dokončit a vytvořit výdejku'}
-			</button>
-			<button class="btn bg-gray-700" disabled={busy} onclick={() => (shortConfirm = false)}>Zpět</button>
-		{/if}
+		</div>
 	</div>
 {/if}
 
 {#if qtyItem}
 	{@const item = qtyItem}
-	<div class="fixed inset-0 z-30 flex flex-col justify-center gap-3 bg-gray-950 p-4">
-		<div class="text-sm font-bold leading-snug">{item.name}</div>
-		<div class="text-base font-black">Kolik kusů je vychystáno? <span class="text-gray-400">(objednáno {item.requested})</span></div>
-		{#if item.requested <= 12}
-			<div class="grid grid-cols-4 gap-1.5">
-				{#each Array.from({ length: item.requested + 1 }, (_, i) => i) as n (n)}
-					<button
-						type="button"
-						class="btn py-3 text-xl font-black {n === item.requested ? 'bg-emerald-700' : n === 0 ? 'bg-gray-800' : 'bg-gray-700'} {n === qtyValue ? 'ring-2 ring-amber-400' : ''}"
-						onclick={() => saveQty(n)}>{n}</button
-					>
-				{/each}
-			</div>
-		{:else}
-			<form
-				class="flex gap-2"
-				onsubmit={(e) => {
-					e.preventDefault();
-					saveQty(Number(qtyValue) || 0);
-				}}
-			>
-				<!-- svelte-ignore a11y_autofocus -->
-				<input class="inp text-center text-3xl font-black" type="number" min="0" max={item.requested} inputmode="numeric" bind:value={qtyValue} autofocus />
-				<button class="btn bg-green-600 px-5">OK</button>
-			</form>
-		{/if}
-		{#if item.requested <= 12}<div class="text-[11px] font-bold text-sky-300">Můžeš zmáčknout číslo na klávesnici · 0 = zpět</div>{/if}
-		<div class="text-[11px] text-gray-400">Méně než objednáno = do výdejky půjde jen tolik kusů. Objednávku pak dokončíš tlačítkem „Dokončit s chybějícími kusy“.</div>
-		<button type="button" class="btn bg-gray-700" onclick={() => (qtyItem = null)}>Zrušit</button>
+	<div class="ui">
+		<div class="dlg" style="justify-content: center">
+			<p style="font-size: 16px; color: var(--ink2)">{item.name}</p>
+			<h2>Kolik kusů je vychystáno? <span style="color: var(--mut)">(objednáno {item.requested})</span></h2>
+			{#if item.requested <= 12}
+				<div class="keys">
+					{#each Array.from({ length: item.requested + 1 }, (_, i) => i) as n (n)}
+						<button
+							type="button"
+							class="btn {n === item.requested ? 'tone t-ok' : n === 0 ? 'quiet' : ''}"
+							style:box-shadow={n === qtyValue ? '0 0 0 2px var(--acc)' : undefined}
+							onclick={() => saveQty(n)}>{n}</button
+						>
+					{/each}
+				</div>
+				<div class="keyhint"><span class="kc sm">1</span>–<span class="kc sm">9</span>počet z klávesnice · <span class="kc sm">0</span>zpět</div>
+			{:else}
+				<form
+					style="display: flex; gap: 8px"
+					onsubmit={(e) => {
+						e.preventDefault();
+						saveQty(Number(qtyValue) || 0);
+					}}
+				>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input class="numinp" type="number" min="0" max={item.requested} inputmode="numeric" bind:value={qtyValue} autofocus />
+					<button class="btn primary" style="height: 64px; padding: 0 22px">OK</button>
+				</form>
+			{/if}
+			<p>Méně než objednáno = do výdejky půjde jen tolik kusů. Objednávku pak dokončíš tlačítkem „Dokončit s chybějícími kusy“.</p>
+			<button type="button" class="btn quiet" onclick={() => (qtyItem = null)}>Zrušit</button>
+		</div>
 	</div>
 {/if}
 

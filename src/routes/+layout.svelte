@@ -1,5 +1,8 @@
 <script lang="ts">
 	import '../app.css';
+	import '$lib/components/home/fonts.css';
+	import '$lib/ui/ui.css';
+	import Icon from '$lib/ui/Icon.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { afterNavigate } from '$app/navigation';
@@ -161,35 +164,33 @@
 		<div class="fixed inset-x-2 top-2 z-[60] rounded-xl bg-emerald-800 p-3 text-center text-sm font-black text-white">{bye}</div>
 	{/if}
 {:else if me?.operator && !isAdminArea}
-	<button
-		type="button"
-		class="fixed right-1 bottom-1 z-20 rounded-full bg-gray-800/90 px-2 py-0.5 text-[11px] font-black text-gray-200"
-		title="Pauza / konec směny"
-		onclick={() => ((menu = !menu), (endArmed = false), (now = Date.now()))}
-	>
-		👤 {me.operator.code}
-	</button>
 	{#if me.shiftQuestion}
 		{#key me.shiftQuestion.id}
 			<ShiftQuestion q={me.shiftQuestion} ondone={() => (me && (me.shiftQuestion = null), checkMe())} />
 		{/key}
 	{/if}
 	{#if menu}
-		<button type="button" class="fixed inset-0 z-40 bg-black/60" aria-label="Zavřít" onclick={() => (menu = false)}></button>
-		<div class="fixed right-1 bottom-8 left-1 z-50 flex flex-col gap-2 rounded-2xl border border-gray-700 bg-gray-900 p-3">
-			<div class="text-sm font-black text-white">👤 {me.operator.name}</div>
-			<div class="text-xs text-gray-300">
-				{#if me.shiftStart}
-					V práci od <b class="text-white">{hm(new Date(me.shiftStart))}</b> · {dur(now - new Date(me.shiftStart).getTime())}
-				{:else}
-					Docházka neběží
-				{/if}
+		<!-- operator menu (opened from the initials in the system strip) -->
+		<div class="ui">
+			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+			<div class="scrim" style="z-index: 40" onclick={() => (menu = false)}>
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div class="sheet" style="z-index: 50" onclick={(e) => e.stopPropagation()}>
+					<h2>{me.operator.name}</h2>
+					<div class="hint" style="text-align: left">
+						{#if me.shiftStart}
+							V práci od <b style="color: var(--ink)">{hm(new Date(me.shiftStart))}</b> · {dur(now - new Date(me.shiftStart).getTime())}
+						{:else}
+							Docházka neběží
+						{/if}
+					</div>
+					<button type="button" class="btn" onclick={logout}><Icon name="lock" />Zamknout (pauza)</button>
+					<button type="button" class="btn {endArmed ? 'tone t-danger' : 'tone t-warn'}" onclick={endDay}>
+						{#if endArmed}Opravdu končíš? Ťukni znovu{:else}<Icon name="home" />Končím – jdu domů{/if}
+					</button>
+					<button type="button" class="btn quiet" onclick={() => (menu = false)}>Zpět</button>
+				</div>
 			</div>
-			<button type="button" class="btn bg-gray-700 py-3 text-base font-black" onclick={logout}>🔒 Zamknout (pauza)</button>
-			<button type="button" class="btn py-3 text-base font-black {endArmed ? 'bg-red-600' : 'bg-amber-600 text-black'}" onclick={endDay}>
-				{endArmed ? 'Opravdu končíš? Ťukni znovu' : '🏠 Končím – jdu domů'}
-			</button>
-			<button type="button" class="btn bg-gray-800 py-2 text-sm" onclick={() => (menu = false)}>Zpět</button>
 		</div>
 	{/if}
 {/if}
@@ -197,26 +198,56 @@
 <div class="flex min-h-dvh flex-col">
 	<!-- its height is published as --top-bar, so full-screen pages (pokladna…) fit under it -->
 	<div bind:offsetHeight={topBar}>
-	{#if pohodaStatus && !pohodaStatus.online}
-		<a
-			href="/sync"
-			class="flex items-center justify-between bg-amber-600 px-2.5 py-1 text-xs font-black text-black"
-		>
-			<span>⚠ POHODA NEPŘIPOJENA (E-shop fallback)</span>
-			{#if pohodaStatus.pendingCount > 0}
-				<span class="rounded bg-black/25 px-1.5 py-0.5 text-[11px] text-white">
-					Ve frontě: {pohodaStatus.pendingCount}
-				</span>
-			{/if}
-		</a>
-	{:else if pohodaStatus?.online && pohodaStatus.pendingCount > 0}
-		<a
-			href="/sync"
-			class="flex items-center justify-between bg-emerald-700 px-2.5 py-1 text-xs font-black text-white"
-		>
-			<span>🟢 Pohoda připojena · Ve frontě: {pohodaStatus.pendingCount}</span>
-			<span class="rounded bg-black/30 px-1.5 py-0.5 text-[11px]">Zapsat →</span>
-		</a>
+	{#if isAdminArea}
+		{#if pohodaStatus && !pohodaStatus.online}
+			<a
+				href="/sync"
+				class="flex items-center justify-between bg-amber-600 px-2.5 py-1 text-xs font-black text-black"
+			>
+				<span>⚠ POHODA NEPŘIPOJENA (E-shop fallback)</span>
+				{#if pohodaStatus.pendingCount > 0}
+					<span class="rounded bg-black/25 px-1.5 py-0.5 text-[11px] text-white">
+						Ve frontě: {pohodaStatus.pendingCount}
+					</span>
+				{/if}
+			</a>
+		{:else if pohodaStatus?.online && pohodaStatus.pendingCount > 0}
+			<a
+				href="/sync"
+				class="flex items-center justify-between bg-emerald-700 px-2.5 py-1 text-xs font-black text-white"
+			>
+				<span>🟢 Pohoda připojena · Ve frontě: {pohodaStatus.pendingCount}</span>
+				<span class="rounded bg-black/30 px-1.5 py-0.5 text-[11px]">Zapsat →</span>
+			</a>
+		{/if}
+	{:else}
+		<!-- system strip of the scanner: Pohoda on the left, who is logged in on the right – in the flow, covers nothing -->
+		{@const offline = !!pohodaStatus && !pohodaStatus.online}
+		{@const queue = !!pohodaStatus?.online && pohodaStatus.pendingCount > 0}
+		<div class="ui">
+			<div class="sys {offline ? 'offline' : queue ? 'queue' : ''}">
+				{#if offline}
+					<a href="/sync" class="st">
+						<Icon name="warn" size={16} />
+						<span class="cut">Pohoda nepřipojena · e-shop fallback</span>
+						{#if pohodaStatus && pohodaStatus.pendingCount > 0}<span class="q">Ve frontě: {pohodaStatus.pendingCount}</span>{/if}
+					</a>
+				{:else if queue}
+					<a href="/sync" class="st">
+						<span class="dot"></span>
+						<span class="cut">Pohoda připojena</span>
+						<span class="q">Ve frontě: {pohodaStatus?.pendingCount} · Zapsat ›</span>
+					</a>
+				{:else}
+					<span class="st">{#if pohodaStatus?.online}<span class="dot"></span>Pohoda připojena{/if}</span>
+				{/if}
+				{#if me?.operator}
+					<button type="button" class="op" title="Pauza / konec směny" onclick={() => ((menu = !menu), (endArmed = false), (now = Date.now()))}>
+						<Icon name="user" /><b>{me.operator.code}</b>
+					</button>
+				{/if}
+			</div>
+		</div>
 	{/if}
 	</div>
 

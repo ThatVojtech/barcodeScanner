@@ -115,6 +115,94 @@
 		}
 	}
 
+	// ---------- several at once: tick výdejky, every one gets its own series (pre-filled, changeable), then one by one ----------
+	let picked = $state<string[]>([]);
+	const isPicked = (r: Row) => picked.includes(keyOf(r));
+	function togglePick(r: Row) {
+		const k = keyOf(r);
+		picked = picked.includes(k) ? picked.filter((x) => x !== k) : [...picked, k];
+	}
+	const pickable = $derived(shown.filter((r) => !r.invoiceNumber));
+	const allPicked = $derived(pickable.length > 0 && pickable.every((r) => picked.includes(keyOf(r))));
+	function toggleAll() {
+		const keys = pickable.map(keyOf);
+		picked = allPicked ? picked.filter((k) => !keys.includes(k)) : [...new Set([...picked, ...keys])];
+	}
+	type BatchRow = { row: Row; series: string; suggested: string; reason: string; loading: boolean; state: 'wait' | 'run' | 'ok' | 'warn' | 'err'; text: string };
+	let batch = $state<{ list: Series[]; rows: BatchRow[]; running: boolean; done: boolean } | null>(null);
+	async function openBatch() {
+		const sel = rows.filter((r) => picked.includes(keyOf(r)) && !r.invoiceNumber);
+		if (!sel.length) return;
+		choose = null;
+		batch = {
+			list: FALLBACK,
+			running: false,
+			done: false,
+			rows: sel.map((row) => ({ row, series: row.kind === 'pos' ? '265' : '', suggested: '', reason: '', loading: true, state: 'wait', text: '' }))
+		};
+		// the suggestions read Pohoda – one after another, not a burst
+		for (const b of batch.rows) {
+			try {
+				const x = await (await fetch(`/api/invoices?suggest=${keyOf(b.row)}`)).json();
+				if (!batch) return;
+				if (x.series_list) batch.list = x.series_list;
+				if (x.ok) {
+					b.suggested = x.series;
+					b.reason = x.reason;
+					if (!b.series) b.series = x.series;
+				} else b.reason = `Návrh nejde zjistit – vyber řadu`;
+			} catch {
+				b.reason = 'Návrh nejde zjistit – vyber řadu';
+			} finally {
+				b.loading = false;
+			}
+		}
+	}
+	const batchReady = $derived(!!batch && !batch.running && !batch.done && batch.rows.every((b) => !b.loading && !!b.series));
+	const batchCounts = $derived(
+		batch ? Object.entries(batch.rows.reduce<Record<string, number>>((a, b) => (b.series ? ((a[b.series] = (a[b.series] ?? 0) + 1), a) : a), {})) : []
+	);
+	async function runBatch() {
+		if (!batch || !batchReady) return;
+		batch.running = true;
+		result = null;
+		let okN = 0;
+		let badN = 0;
+		for (const b of batch.rows) {
+			b.state = 'run';
+			try {
+				const x = await (
+					await fetch('/api/invoices', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ kind: b.row.kind, id: b.row.id, series: b.series })
+					})
+				).json();
+				if (!x.ok) {
+					b.state = 'err';
+					b.text = x.error;
+					badN++;
+				} else {
+					const warn = x.warnings?.length ? ' ⚠ ' + x.warnings.join('; ') : '';
+					b.state = warn ? 'warn' : 'ok';
+					b.text = (x.already ? `faktura už existovala – ${x.invoiceNumber}` : `faktura ${x.invoiceNumber}`) + warn;
+					if (warn) badN++;
+					else okN++;
+				}
+			} catch (e) {
+				b.state = 'err';
+				b.text = (e as Error).message;
+				badN++;
+			}
+		}
+		batch.running = false;
+		batch.done = true;
+		picked = [];
+		if (badN) error(`Hotovo ${okN} z ${batch.rows.length} – zkontroluj označené řádky`);
+		else ok();
+		await load();
+	}
+
 	// back goes where we came from: Synchronizace (its button) or the home menu (Další → 2)
 	let backTo = $state('/');
 	afterNavigate(({ from }) => {
@@ -123,7 +211,10 @@
 	useBarcodeScanner({
 		onScan: () => {},
 		onKey: (k) => {
-			if (k === '0') goto(backTo);
+			if (k === '0') {
+				if (batch && !batch.running) batch = null;
+				else if (!batch) goto(backTo);
+			}
 		}
 	});
 </script>
@@ -147,6 +238,11 @@
 		{/each}
 		<input class="min-w-0 flex-1 rounded-lg bg-gray-800 px-2 py-1" placeholder="Hledat…" bind:value={q} />
 	</div>
+	{#if pickable.length > 1 && pickable.length <= 50}
+		<button class="self-start rounded-lg bg-gray-800 px-2.5 py-1 text-xs font-bold" disabled={!!running || !!batch} onclick={toggleAll}>
+			{allPicked ? '☑ Zrušit výběr' : `☐ Vybrat všechny bez faktury (${pickable.length})`}
+		</button>
+	{/if}
 
 	{#if result}
 		<div class="rounded-lg p-2 text-xs font-bold {result.ok ? 'bg-emerald-950 text-emerald-300' : 'bg-red-950 text-red-300'}">
@@ -163,6 +259,16 @@
 				{@const warn = r.note?.includes('⚠')}
 				<div class="rounded-lg bg-gray-900 p-2 text-xs">
 					<div class="flex items-baseline gap-2">
+						{#if !r.invoiceNumber}
+							<input
+								type="checkbox"
+								class="h-5 w-5 shrink-0 self-center accent-indigo-500"
+								aria-label="Vybrat {r.orderNumber}"
+								checked={isPicked(r)}
+								disabled={!!running || !!batch}
+								onchange={() => togglePick(r)}
+							/>
+						{/if}
 						<span class="text-gray-500">{day(r.date)}</span>
 						<span class="font-black text-white">{r.orderNumber || '—'}</span>
 						<span class="min-w-0 flex-1 truncate text-gray-300">{r.customer}</span>
@@ -222,4 +328,80 @@
 			{/each}
 		</div>
 	{/if}
+	{#if picked.length && !batch}
+		<div class="sticky bottom-0 -mx-2 mt-auto flex items-center gap-2 border-t border-gray-800 bg-gray-950 p-2">
+			<button class="rounded-lg bg-gray-800 px-3 py-2.5 text-xs font-bold" onclick={() => (picked = [])}>Zrušit</button>
+			<button class="flex-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-black" disabled={!!running} onclick={openBatch}>
+				🧾 Fakturovat vybrané ({picked.length}) → řady
+			</button>
+		</div>
+	{/if}
 </div>
+
+{#if batch}
+	<div class="fixed inset-0 z-40 flex flex-col gap-2 overflow-auto bg-black p-2">
+		<div class="flex items-center gap-2">
+			<button class="rounded-lg bg-gray-800 px-4 py-2.5 text-lg font-black" disabled={batch.running} onclick={() => (batch = null)}>←</button>
+			<h2 class="flex-1 text-lg font-black">{batch.done ? 'Výsledek' : `Faktury: ${batch.rows.length} výdejek`}</h2>
+		</div>
+		{#if !batch.done}
+			<div class="text-[11px] text-gray-400">Každá výdejka má svou číselnou řadu – předvyplněnou podle zákazníka. Zkontroluj je, pak vytvoř. Faktury se vytvoří po jedné, popořadě.</div>
+		{/if}
+		<div class="flex flex-col gap-1.5">
+			{#each batch.rows as b (keyOf(b.row))}
+				<div
+					class="rounded-lg p-2 text-xs {b.state === 'ok'
+						? 'bg-emerald-950'
+						: b.state === 'err'
+							? 'bg-red-950'
+							: b.state === 'warn'
+								? 'bg-amber-950'
+								: b.state === 'run'
+									? 'bg-indigo-950'
+									: 'bg-gray-900'}"
+				>
+					<div class="flex items-baseline gap-2">
+						<span class="font-black text-white">{b.row.orderNumber || '—'}</span>
+						<span class="min-w-0 flex-1 truncate text-gray-300">{b.row.customer}</span>
+						{#if b.row.total != null}<span class="font-black whitespace-nowrap text-white">{fmt(b.row.total)} Kč</span>{/if}
+					</div>
+					{#if b.state === 'wait'}
+						<select
+							class="mt-1.5 w-full rounded-lg border px-2 py-2 text-sm font-bold {b.series ? 'border-gray-700 bg-gray-800 text-white' : 'border-amber-500 bg-gray-950 text-amber-300'}"
+							disabled={batch.running || b.loading}
+							bind:value={b.series}
+						>
+							<option value="" disabled>{b.loading ? 'Zjišťuji zákazníka v Pohodě…' : '— vyber číselnou řadu —'}</option>
+							{#each batch.list as sr (sr.ids)}
+								<option value={sr.ids}>{sr.ids} · {sr.label}{b.suggested === sr.ids ? ' (návrh)' : ''}</option>
+							{/each}
+						</select>
+						{#if b.reason}<div class="mt-0.5 text-[11px] text-gray-400">{b.reason}</div>{/if}
+					{:else}
+						<div class="mt-1 font-bold {b.state === 'ok' ? 'text-emerald-300' : b.state === 'err' ? 'text-red-300' : b.state === 'warn' ? 'text-amber-300' : 'text-indigo-300'}">
+							{b.state === 'run' ? `Vytvářím fakturu v řadě ${b.series}…` : `${b.state === 'ok' ? '✔' : b.state === 'warn' ? '⚠' : '✖'} řada ${b.series}: ${b.text}`}
+						</div>
+					{/if}
+				</div>
+			{/each}
+		</div>
+		<div class="sticky bottom-0 mt-auto flex flex-col gap-1.5 border-t border-gray-800 bg-black pt-2">
+			{#if batch.done}
+				<button class="w-full rounded-lg bg-gray-800 py-3 text-sm font-black" onclick={() => (batch = null)}>Zpět na seznam</button>
+			{:else}
+				{#if batchCounts.length}
+					<div class="text-center text-[11px] text-gray-400">{batchCounts.map(([sr, n]) => `řada ${sr}: ${n}×`).join(' · ')}</div>
+				{/if}
+				<button class="w-full rounded-lg bg-emerald-600 py-3 text-sm font-black disabled:opacity-40" disabled={!batchReady} onclick={runBatch}>
+					{batch.running
+						? 'Vytvářím faktury…'
+						: batch.rows.some((b) => b.loading)
+							? 'Načítám návrhy řad…'
+							: batch.rows.some((b) => !b.series)
+								? 'Vyber řadu u všech'
+								: `✔ Vytvořit ${batch.rows.length} ${batch.rows.length === 1 ? 'fakturu' : batch.rows.length < 5 ? 'faktury' : 'faktur'}`}
+				</button>
+			{/if}
+		</div>
+	</div>
+{/if}
