@@ -193,7 +193,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		height: calc(100dvh - var(--top-bar, 0px));
+		/* fills what the layout leaves under its top bar (a measured calc() height was 1px off → the whole page scrolled) */
+		flex: 1 1 0;
+		min-height: 0;
 		/* the bottom strip stays free for the operator chip of the layout (bottom right) */
 		padding: 10px 10px 30px;
 		overflow-y: auto;
@@ -479,6 +481,33 @@
 		font: 500 13px/1 var(--f-ui);
 		color: #6f7f8f;
 		pointer-events: none;
+	}
+
+	/* short screens (the scanners): the same layout, just tighter, so nothing scrolls */
+	@media (max-height: 700px) {
+		.home { gap: 6px; padding: 8px 8px 26px; }
+		.hero { gap: 6px; padding: 9px 12px 10px; border-radius: 16px; }
+		.pick .num { font-size: 66px; }
+		.pick .what { font-size: 16px; }
+		.chip { padding: 3px 7px; font-size: 13px; }
+		.chips { min-height: 0; }
+		.warn { padding: 5px 9px; font-size: 14px; }
+		.pos .ico { width: 36px; height: 36px; }
+		.pos .what b { font-size: 24px; }
+		.pos .foot { padding-top: 6px; min-height: 0; }
+		.grid { gap: 6px; }
+		.tile { gap: 4px; padding: 7px 10px 8px; }
+		.tile .ico { width: 32px; height: 32px; }
+		.lb { font-size: 18px; }
+		.sub { font-size: 13px; }
+	}
+	@media (max-height: 560px) {
+		.hero .name { font-size: 18px; }
+		.pick .num { font-size: 54px; }
+		.pos .ico { display: none; }
+		.tile .sub { display: none; }
+		.tile .ico { width: 28px; height: 28px; }
+		.kc { width: 24px; height: 24px; font-size: 15px; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {
